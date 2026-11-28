@@ -78,9 +78,9 @@ class AiDoctorService(
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(35, TimeUnit.SECONDS)
+            .readTimeout(65, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 
@@ -273,7 +273,7 @@ class AiDoctorService(
         )
 
         try {
-            val (jsonString, modelUsed) = withTimeout(55_000L) {
+            val (jsonString, modelUsed) = withTimeout(75_000L) {
                 if (proxyBase.isNotBlank()) {
                     callSecureBackendProxy(
                         proxyBaseUrl = proxyBase,
@@ -316,9 +316,9 @@ class AiDoctorService(
                 oemProfile = oemProfile,
                 status = AiServiceStatus.TIMEOUT_FALLBACK,
                 statusDetail = when (effectiveLanguage) {
-                    LanguageDetector.LANG_HINDI -> "क्लाउड एआई का समय समाप्त हो गया (55 सेकंड)। कृपया पुनः प्रयास करें।"
-                    LanguageDetector.LANG_HINGLISH -> "Cloud AI request time out ho gaya (55s). Neeche Verified KB steps hain, aap Retry kar sakte hain."
-                    else -> "Cloud AI request timed out after 55s. Tap Retry to re-query Gemini."
+                    LanguageDetector.LANG_HINDI -> "क्लाउड एआई का समय समाप्त हो गया (75 सेकंड)। कृपया पुनः प्रयास करें।"
+                    LanguageDetector.LANG_HINGLISH -> "Cloud AI request time out ho gaya (75s). Neeche Verified KB steps hain, aap Retry kar sakte hain."
+                    else -> "Cloud AI request timed out after 75s. Tap Retry to re-query Gemini."
                 },
                 context = context,
                 precomputedMatches = issueMatches,
@@ -696,6 +696,7 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val request = Request.Builder()
             .url("$proxyBaseUrl/v1/diagnose")
+            .header("X-App-Id", BuildConfig.APPLICATION_ID)
             .post(payload.toRequestBody(mediaType))
             .build()
 

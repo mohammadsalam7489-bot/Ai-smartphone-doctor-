@@ -1,10 +1,29 @@
 import http from 'node:http';
 
 export const SUPPORTED_GEMINI_MODELS = [
+  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-3.8-flash'
+  'gemini-3-flash-preview'
 ];
+
+const EXPECTED_APP_ID = 'com.aistudio.smartphonedoctor.oapeir';
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const ipWindowMap = new Map();
+
+export function isRateLimited(ipKey, now = Date.now()) {
+  const entry = ipWindowMap.get(ipKey);
+  if (!entry || now - entry.windowStart >= RATE_LIMIT_WINDOW_MS) {
+    if (ipWindowMap.size > 5000) {
+      ipWindowMap.clear();
+    }
+    ipWindowMap.set(ipKey, { windowStart: now, count: 1 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > RATE_LIMIT_MAX_REQUESTS;
+}
 
 const DEFAULT_GENERATION_SCHEMA = {
   type: 'OBJECT',
@@ -235,8 +254,24 @@ export function createProxyServer({
           return sendJson(401, { error: { message: 'Unauthorized client token' } });
         }
 
+        const appIdHeader = String(req.headers['x-app-id'] || '').trim();
+        if (appIdHeader && appIdHeader !== EXPECTED_APP_ID) {
+          return sendJson(403, { error: { message: 'Unsupported application ID' } });
+        }
+
+        const forwardedFor = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+        const clientIp = forwardedFor || req.socket?.remoteAddress || 'unknown';
+        if (isRateLimited(clientIp)) {
+          return sendJson(429, { error: { message: 'Too many requests, please wait a moment.' } });
+        }
+
         const chunks = [];
+        let totalBytes = 0;
         for await (const chunk of req) {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_BODY_BYTES) {
+            return sendJson(413, { error: { message: 'Request payload too large' } });
+          }
           chunks.push(chunk);
         }
         const rawBody = Buffer.concat(chunks).toString('utf8');

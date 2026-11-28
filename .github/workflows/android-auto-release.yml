@@ -99,6 +99,39 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Run Backend Proxy Tests
+        run: |
+          node --test backend/server.test.js
+
+      - name: Deploy Secure Serverless Proxy (Optional, Zero-Key APK Mode)
+        id: proxy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANUAL_PROXY_URL: ${{ vars.AI_PROXY_URL }}
+        run: |
+          if [ -n "$MANUAL_PROXY_URL" ]; then
+            echo "AI_PROXY_URL=${MANUAL_PROXY_URL}" >> "$GITHUB_OUTPUT"
+            echo "Using manually configured AI_PROXY_URL from repository variables."
+          elif [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -n "$GEMINI_API_KEY" ]; then
+            echo "Deploying Cloudflare Worker proxy with server-side encrypted GEMINI_API_KEY..."
+            DEPLOY_LOG=$(npx --yes wrangler@3 deploy --config backend/wrangler.toml 2>&1)
+            echo "$DEPLOY_LOG"
+            printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@3 secret put GEMINI_API_KEY --config backend/wrangler.toml
+            WORKER_URL=$(printf '%s\n' "$DEPLOY_LOG" | grep -oE 'https://[a-zA-Z0-9._-]+\.workers\.dev' | head -n 1 || true)
+            if [ -z "$WORKER_URL" ]; then
+              echo "::warning::Cloudflare Worker deployed, but workers.dev URL was not detected in output. Set vars.AI_PROXY_URL manually if needed."
+              echo "AI_PROXY_URL=" >> "$GITHUB_OUTPUT"
+            else
+              echo "AI_PROXY_URL=${WORKER_URL}" >> "$GITHUB_OUTPUT"
+              echo "Resolved server-side proxy URL automatically for APK build."
+            fi
+          else
+            echo "AI_PROXY_URL=" >> "$GITHUB_OUTPUT"
+            echo "No proxy configured; APK will use Firebase AI Logic + App Check."
+          fi
+
       - name: Run Unit & Robolectric Tests
         run: |
           gradle :app:testDebugUnitTest \
@@ -110,7 +143,7 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          AI_PROXY_URL: ${{ vars.AI_PROXY_URL }}
+          AI_PROXY_URL: ${{ steps.proxy.outputs.AI_PROXY_URL }}
         run: |
           if [ "$SIGN_MODE" = "release" ]; then
             gradle :app:assembleRelease \

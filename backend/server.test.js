@@ -6,9 +6,10 @@ import {
   callGeminiModels,
   createProxyServer
 } from './server.js';
+import worker from './cloudflare-worker.js';
 
 test('model catalog uses only Gemini 3.x models and excludes retired models', () => {
-  assert.ok(SUPPORTED_GEMINI_MODELS.includes('gemini-3.8-flash'));
+  assert.equal(SUPPORTED_GEMINI_MODELS[0], 'gemini-3.8-flash');
   assert.ok(SUPPORTED_GEMINI_MODELS.includes('gemini-3.5-flash-lite'));
   assert.ok(SUPPORTED_GEMINI_MODELS.includes('gemini-3-flash-preview'));
   for (const retired of ['gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash']) {
@@ -16,12 +17,12 @@ test('model catalog uses only Gemini 3.x models and excludes retired models', ()
   }
 });
 
-test('proxy falls back cleanly from 503 on gemini-3.5-flash-lite to gemini-3-flash-preview', async () => {
+test('proxy falls back cleanly from 503 on gemini-3.8-flash to gemini-3.5-flash-lite', async () => {
   const attemptedModels = [];
   const fakeFetch = async (url, init) => {
     attemptedModels.push(url);
     assert.equal(init.headers['x-goog-api-key'], 'test-server-secret');
-    if (url.includes('gemini-3.5-flash-lite')) {
+    if (url.includes('gemini-3.8-flash')) {
       return new Response(
         JSON.stringify({ error: { code: 503, message: 'High demand' } }),
         { status: 503 }
@@ -65,7 +66,7 @@ test('proxy falls back cleanly from 503 on gemini-3.5-flash-lite to gemini-3-fla
   });
 
   assert.equal(attemptedModels.length, 2);
-  assert.equal(result.modelUsed, 'gemini-3-flash-preview');
+  assert.equal(result.modelUsed, 'gemini-3.5-flash-lite');
   assert.equal(result.data.matchedProblemId, 'AND-27-001');
   assert.ok(result.data.replyText.includes('गर्म'));
 });
@@ -91,7 +92,10 @@ test('proxy HTTP endpoint surfaces exact auth errors and keeps secrets out of /h
 
     const errRes = await fetch(`http://127.0.0.1:${port}/v1/diagnose`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-App-Id': 'com.aistudio.smartphonedoctor.oapeir'
+      },
       body: JSON.stringify({ userProblem: 'Phone hanging', language: 'English' })
     });
     assert.equal(errRes.status, 403);
@@ -100,4 +104,26 @@ test('proxy HTTP endpoint surfaces exact auth errors and keeps secrets out of /h
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('cloudflare worker /health never leaks key and rejects unknown X-App-Id', async () => {
+  const healthRes = await worker.fetch(
+    new Request('https://example.workers.dev/health', { method: 'GET' }),
+    { GEMINI_API_KEY: 'super-secret-value' }
+  );
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.status, 'ok');
+  assert.equal(healthJson.geminiConfigured, true);
+  assert.equal(JSON.stringify(healthJson).includes('super-secret-value'), false);
+
+  const badAppRes = await worker.fetch(
+    new Request('https://example.workers.dev/v1/diagnose', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Id': 'com.other.app' },
+      body: JSON.stringify({ userProblem: 'Phone slow' })
+    }),
+    { GEMINI_API_KEY: 'super-secret-value' }
+  );
+  assert.equal(badAppRes.status, 403);
 });
