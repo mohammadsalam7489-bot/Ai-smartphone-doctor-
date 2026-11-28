@@ -141,11 +141,26 @@ class KnowledgeBaseRagTest {
         // 1. "Mera phone bahut hang ho raha hai"
         val hangMatches = PlaybookRagRetriever.retrieveMatchingIssues("Mera phone bahut hang ho raha hai", vitals, context)
         assertTrue(hangMatches.first().issue.problemId.startsWith("AND-02-"))
-        val hangResp = aiService.buildStructuredFallbackResponse(
+        val hangStage1 = aiService.buildStructuredFallbackResponse(
             userProblem = "Mera phone bahut hang ho raha hai",
             vitals = vitals,
             status = AiServiceStatus.UNAVAILABLE_OFFLINE_FALLBACK,
             context = context
+        )
+        assertTrue(hangStage1.matchedProblemId?.startsWith("AND-02-") == true)
+        assertTrue("Turn 1 asks clarifying questions first", hangStage1.actions.isEmpty())
+
+        val hangResp = aiService.buildStructuredFallbackResponse(
+            userProblem = "Haan har app open karne par hang hota hai",
+            vitals = vitals,
+            status = AiServiceStatus.UNAVAILABLE_OFFLINE_FALLBACK,
+            context = context,
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION,
+            sessionContext = com.example.data.ai.TroubleshootingSessionContext(
+                activeProblemId = hangStage1.matchedProblemId,
+                lastSymptomQuery = "Mera phone bahut hang ho raha hai",
+                awaitingClarification = true
+            )
         )
         assertNotNull(hangResp.repairPlan?.matchedIssueId)
         assertTrue(hangResp.repairPlan!!.matchedIssueId!!.startsWith("AND-02-"))

@@ -226,7 +226,26 @@ data class LocalizedStrings(
     val securityScannerSubtitle: String,
     val scanSafFileBtn: String,
     val urlInputPlaceholder: String,
-    val checkUrlBtn: String
+    val checkUrlBtn: String,
+    // Live Autonomous Engine Progress & Verdicts
+    val liveExecutionTitle: String,
+    val liveVerdictInProgress: String,
+    val liveVerdictCompleted: String,
+    val liveVerdictFailed: String,
+    val liveVerdictOsRestricted: String,
+    val liveRollbackLabel: String,
+    val liveGuidedFallbackTitle: String,
+    // Capability Matrix Pills & Summary
+    val capPillActive: String,
+    val capPillUnavail: String,
+    val capPillGranted: String,
+    val capPillPending: String,
+    val capPillSettings: String,
+    val capPillOsBlocked: String,
+    val capPillService: String,
+    val capSummaryFormat: (auto: Int, perm: Int, panel: Int, blocked: Int, hw: Int) -> String,
+    val workManagerLabel: String,
+    val autoStepsBadge: (autoCount: Int, guidedCount: Int) -> String
 )
 
 object AppStrings {
@@ -241,8 +260,8 @@ object AppStrings {
         readyToDiagnose = "Ready to diagnose",
         resetChatCd = "Reset Chat",
         toggleVitalsCd = "Toggle Vitals",
-        welcomeTemplate = { brand, model ->
-            "Hello! What issue are you facing with your **$brand $model**?\n\nType your problem in plain words below, use voice input, or pick a quick option."
+        welcomeTemplate = { _, _ ->
+            "What smartphone issue are you facing?\nDescribe your problem below to get started."
         },
         verifiedAiDiagnosis = "VERIFIED AI DIAGNOSIS",
         voicePlay = "VOICE",
@@ -313,7 +332,7 @@ object AppStrings {
         onlineConnected = "Online & Connected",
         noConnection = "No Connection",
         liveCollectorTitle = "LIVE OS COLLECTOR CAPABILITIES",
-        guidesTitle = "KNOWLEDGE DATABASE v2.0",
+        guidesTitle = "Guides",
         guidesCountLabel = { cats, issues -> "$cats CATS • $issues ISSUES" },
         guidesSearchPlaceholder = "Search 466 issues (hang, wifi, battery, audio...)",
         guidesAllChip = { total -> "All ($total)" },
@@ -444,7 +463,28 @@ object AppStrings {
         securityScannerSubtitle = "Inspect user-selected SAF files, double-extension APKs & IDN phishing URLs (never scans 3rd-party private data)",
         scanSafFileBtn = "PICK & SCAN FILE",
         urlInputPlaceholder = "Enter suspicious link (https://...)",
-        checkUrlBtn = "CHECK LINK"
+        checkUrlBtn = "CHECK LINK",
+        liveExecutionTitle = "LIVE AUTONOMOUS ENGINE",
+        liveVerdictInProgress = "RUNNING...",
+        liveVerdictCompleted = "COMPLETED",
+        liveVerdictFailed = "FAILED",
+        liveVerdictOsRestricted = "OS RESTRICTED",
+        liveRollbackLabel = "Safety Rollback",
+        liveGuidedFallbackTitle = "GUIDED FALLBACK STEPS",
+        capPillActive = "ACTIVE",
+        capPillUnavail = "UNAVAIL",
+        capPillGranted = "GRANTED",
+        capPillPending = "PENDING",
+        capPillSettings = "SETTINGS",
+        capPillOsBlocked = "OS BLOCKED",
+        capPillService = "SERVICE",
+        capSummaryFormat = { auto, perm, panel, blocked, hw ->
+            "AUTO: $auto • PERM: $perm • PANEL/SETTINGS: $panel • OS BLOCKED: $blocked • HW: $hw"
+        },
+        workManagerLabel = "WorkManager",
+        autoStepsBadge = { autoCount, guidedCount ->
+            if (guidedCount > 0) "$autoCount AUTO • $guidedCount GUIDED" else "$autoCount AUTO"
+        }
     )
 
     val Hindi = LocalizedStrings(
@@ -452,14 +492,14 @@ object AppStrings {
         languageBadgeShort = "हिं",
         navChat = "एआई डॉक्टर",
         navDiagnostics = "जाँच केंद्र",
-        navGuides = "मार्गदर्शिका",
+        navGuides = "गाइड्स",
         navLogs = "लॉग्स",
         appTitle = "एआई स्मार्टफोन डॉक्टर",
         readyToDiagnose = "निदान के लिए तैयार",
         resetChatCd = "चैट रीसेट करें",
         toggleVitalsCd = "डिवाइस विवरण देखें",
-        welcomeTemplate = { brand, model ->
-            "नमस्ते! आपके **$brand $model** में क्या समस्या आ रही है?\n\nनीचे सरल शब्दों में अपनी समस्या लिखें, माइक से बोलें, या नीचे दिए गए विकल्पों में से चुनें।"
+        welcomeTemplate = { _, _ ->
+            "आपके स्मार्टफोन में क्या समस्या आ रही है?\nनीचे अपनी समस्या लिखें।"
         },
         verifiedAiDiagnosis = "सत्यापित एआई निदान",
         voicePlay = "सुनें",
@@ -530,7 +570,7 @@ object AppStrings {
         onlineConnected = "ऑनलाइन और जुड़ा हुआ",
         noConnection = "इंटरनेट उपलब्ध नहीं",
         liveCollectorTitle = "लाइव सिस्टम सेंसर क्षमताएं",
-        guidesTitle = "ज्ञानकोश डेटाबेस v2.0",
+        guidesTitle = "गाइड्स",
         guidesCountLabel = { cats, issues -> "$cats श्रेणियां • $issues समस्याएं" },
         guidesSearchPlaceholder = "466 समस्याएं खोजें (हैंंग, वाई-फाई, बैटरी...)",
         guidesAllChip = { total -> "सभी ($total)" },
@@ -661,7 +701,28 @@ object AppStrings {
         securityScannerSubtitle = "चुनी गई फ़ाइल, नकली एक्सटेंशन APK और फ़िशिंग लिंक की जाँच करें",
         scanSafFileBtn = "फ़ाइल चुनें व स्कैन करें",
         urlInputPlaceholder = "संदिग्ध लिंक लिखें (https://...)",
-        checkUrlBtn = "लिंक जांचें"
+        checkUrlBtn = "लिंक जांचें",
+        liveExecutionTitle = "लाइव स्वचालित इंजन",
+        liveVerdictInProgress = "चल रहा है...",
+        liveVerdictCompleted = "पूर्ण (COMPLETED)",
+        liveVerdictFailed = "विफल (FAILED)",
+        liveVerdictOsRestricted = "ओएस सीमित",
+        liveRollbackLabel = "सुरक्षा रोलबैक",
+        liveGuidedFallbackTitle = "मार्गदर्शित समाधान चरण",
+        capPillActive = "सक्रिय",
+        capPillUnavail = "अनुपलब्ध",
+        capPillGranted = "स्वीकृत",
+        capPillPending = "लंबित",
+        capPillSettings = "सेटिंग्स",
+        capPillOsBlocked = "ओएस सीमित",
+        capPillService = "सेवा केंद्र",
+        capSummaryFormat = { auto, perm, panel, blocked, hw ->
+            "स्वतः: $auto • अनुमति: $perm • सेटिंग्स: $panel • ओएस सीमित: $blocked • हार्डवेयर: $hw"
+        },
+        workManagerLabel = "कार्य अनुसूचक",
+        autoStepsBadge = { autoCount, guidedCount ->
+            if (guidedCount > 0) "$autoCount स्वतः • $guidedCount निर्देशित" else "$autoCount स्वतः"
+        }
     )
 
     val Hinglish = English.copy(
@@ -721,7 +782,28 @@ object AppStrings {
         securityScannerSubtitle = "User-selected SAF files, fake double-extension APK aur phishing URLs inspect karein",
         scanSafFileBtn = "PICK & SCAN FILE",
         urlInputPlaceholder = "Suspicious link daalein (https://...)",
-        checkUrlBtn = "CHECK LINK"
+        checkUrlBtn = "CHECK LINK",
+        liveExecutionTitle = "LIVE AUTONOMOUS ENGINE",
+        liveVerdictInProgress = "CHAL RAHA HAI...",
+        liveVerdictCompleted = "COMPLETED",
+        liveVerdictFailed = "FAILED",
+        liveVerdictOsRestricted = "OS RESTRICTED",
+        liveRollbackLabel = "Safety Rollback",
+        liveGuidedFallbackTitle = "GUIDED FALLBACK STEPS",
+        capPillActive = "ACTIVE",
+        capPillUnavail = "UNAVAIL",
+        capPillGranted = "GRANTED",
+        capPillPending = "PENDING",
+        capPillSettings = "SETTINGS",
+        capPillOsBlocked = "OS BLOCKED",
+        capPillService = "SERVICE",
+        capSummaryFormat = { auto, perm, panel, blocked, hw ->
+            "AUTO: $auto • PERM: $perm • SETTINGS: $panel • OS BLOCKED: $blocked • HW: $hw"
+        },
+        workManagerLabel = "WorkManager",
+        autoStepsBadge = { autoCount, guidedCount ->
+            if (guidedCount > 0) "$autoCount AUTO • $guidedCount GUIDED" else "$autoCount AUTO"
+        }
     )
 
     fun forLanguage(language: String): LocalizedStrings {

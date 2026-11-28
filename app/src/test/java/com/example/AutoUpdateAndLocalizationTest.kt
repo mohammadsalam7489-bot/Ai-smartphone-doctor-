@@ -80,11 +80,11 @@ class AutoUpdateAndLocalizationTest {
         composeTestRule.onNodeWithText("एआई स्मार्टफोन डॉक्टर").assertIsDisplayed()
         composeTestRule.onNodeWithText("एआई डॉक्टर").assertIsDisplayed()
         composeTestRule.onNodeWithText("जाँच केंद्र").assertIsDisplayed()
-        composeTestRule.onNodeWithText("मार्गदर्शिका").assertIsDisplayed()
+        composeTestRule.onNodeWithText("गाइड्स").assertIsDisplayed()
         composeTestRule.onNodeWithText("लॉग्स").assertIsDisplayed()
 
-        // Welcome bubble switches to Pure Devanagari Hindi
-        composeTestRule.onNodeWithText("नमस्ते!", substring = true).assertIsDisplayed()
+        // Welcome bubble switches to Pure Devanagari Hindi without repeating Namaste on the same day
+        composeTestRule.onNodeWithText("आपके स्मार्टफोन में क्या समस्या", substring = true).assertIsDisplayed()
 
         // Switch back to EN
         composeTestRule.onNodeWithTag("lang_option_en").performClick()
@@ -92,7 +92,7 @@ class AutoUpdateAndLocalizationTest {
 
         assertEquals("English", viewModel.currentLanguage.value)
         composeTestRule.onNodeWithText("AI Smartphone Doctor").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Hello!", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("What smartphone issue", substring = true).assertIsDisplayed()
     }
 
     @Test

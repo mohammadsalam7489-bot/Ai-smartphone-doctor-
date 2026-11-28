@@ -275,8 +275,15 @@ class AutonomousRepairEngineTest {
         viewModel.sendUserMessage("Speaker sound is not coming and phone is hanging slow")
         waitForViewModelIdle(viewModel)
 
+        val turn1Msg = viewModel.messages.value.last { it.sender == SenderType.DOCTOR }
+        assertTrue("Turn 1 must ask clarifying questions first", turn1Msg.autonomousBundle == null)
+        assertTrue(turn1Msg.actions.isEmpty())
+
+        viewModel.sendUserMessage("Yes, both call speaker and media sound are not working and phone lags")
+        waitForViewModelIdle(viewModel)
+
         val aiMsg = viewModel.messages.value.last { it.sender == SenderType.DOCTOR }
-        assertNotNull("Expected autonomousBundle on doctor diagnosis", aiMsg.autonomousBundle)
+        assertNotNull("Expected autonomousBundle after confirmation", aiMsg.autonomousBundle)
         assertTrue(aiMsg.autonomousBundle!!.executableAutoSteps.isNotEmpty())
 
         viewModel.requestAutonomousExecution(aiMsg.id)

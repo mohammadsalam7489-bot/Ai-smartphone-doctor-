@@ -296,6 +296,39 @@ data class AutonomousRepairStep(
     val beforeAfter: BeforeAfterComparison? = null
 )
 
+enum class LiveStageState {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    SKIPPED
+}
+
+data class LiveRepairStage(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val state: LiveStageState = LiveStageState.PENDING
+)
+
+enum class LiveRepairVerdict {
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    OS_RESTRICTED
+}
+
+data class LiveExecutionTracker(
+    val workflowId: String,
+    val title: String,
+    val stages: List<LiveRepairStage> = emptyList(),
+    val verdict: LiveRepairVerdict = LiveRepairVerdict.IN_PROGRESS,
+    val rollbackApplied: Boolean = false,
+    val rollbackSummary: String? = null,
+    val showGuidedFallback: Boolean = false,
+    val guidedSummary: String? = null
+)
+
 data class AutonomousRepairBundle(
     val bundleId: String,
     val problemTitle: String,
@@ -309,7 +342,8 @@ data class AutonomousRepairBundle(
     val beforeVitalsSummary: String? = null,
     val afterVitalsSummary: String? = null,
     val overallOutcomeSummary: String? = null,
-    val needsPhysicalConfirmation: Boolean = false
+    val needsPhysicalConfirmation: Boolean = false,
+    val liveTracker: LiveExecutionTracker? = null
 )
 
 data class ChatMessage(
@@ -325,6 +359,7 @@ data class ChatMessage(
     val repairPlan: RepairPlan? = null,
     val verificationComparison: BeforeAfterComparison? = null,
     val autonomousBundle: AutonomousRepairBundle? = null,
+    val liveTracker: LiveExecutionTracker? = null,
     val aiStatus: AiServiceStatus? = null,
     val aiStatusDetail: String? = null,
     val responseLanguage: String? = null,

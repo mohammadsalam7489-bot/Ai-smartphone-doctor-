@@ -318,15 +318,31 @@ class DiagnosticRepairSystemTest {
         assertNotNull(parsed.repairPlan)
         assertEquals("pb_phone_hanging", parsed.repairPlan?.playbookId)
 
-        val fallback = aiService.buildStructuredFallbackResponse(
+        val fallbackStage1 = aiService.buildStructuredFallbackResponse(
             userProblem = "Mera phone hang ho raha hai",
             vitals = vitals,
             oemProfile = oem,
             status = AiServiceStatus.UNAVAILABLE_OFFLINE_FALLBACK,
             statusDetail = "Offline test"
         )
+        assertFalse(fallbackStage1.aiStatus.isCloudAi)
+        assertTrue(fallbackStage1.replyText.contains("?"))
+        assertTrue(fallbackStage1.actions.isEmpty())
+
+        val fallback = aiService.buildStructuredFallbackResponse(
+            userProblem = "Haan har app open karte time hang hota hai",
+            vitals = vitals,
+            oemProfile = oem,
+            status = AiServiceStatus.UNAVAILABLE_OFFLINE_FALLBACK,
+            statusDetail = "Offline test",
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION,
+            sessionContext = com.example.data.ai.TroubleshootingSessionContext(
+                activeProblemId = fallbackStage1.matchedProblemId,
+                lastSymptomQuery = "Mera phone hang ho raha hai",
+                awaitingClarification = true
+            )
+        )
         assertFalse(fallback.aiStatus.isCloudAi)
-        assertTrue(fallback.replyText.contains("Cloud AI"))
         assertNotNull(fallback.repairPlan)
         assertTrue(fallback.actions.isNotEmpty())
     }

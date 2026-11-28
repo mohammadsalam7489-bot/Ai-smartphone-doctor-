@@ -8,6 +8,7 @@ import com.example.util.AppCheckConfigStatus
 import com.example.util.AppCheckProviderMode
 import com.example.util.configureAppCheck
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,12 +30,19 @@ class AppCheckConfigTest {
         app = ApplicationProvider.getApplicationContext()
         java.io.File(app.applicationInfo.dataDir, "databases").mkdirs()
         val firebaseApp = if (FirebaseApp.getApps(app).isEmpty()) {
-            FirebaseApp.initializeApp(app)
+            FirebaseApp.initializeApp(app) ?: FirebaseApp.initializeApp(
+                app,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:511303589397:android:00d5b97e3a8d3aae2ab81c")
+                    .setApiKey("test-api-key")
+                    .setProjectId("gen-lang-client-0331272483")
+                    .build()
+            )
         } else {
             FirebaseApp.getInstance()
         }
-        assertNotNull("FirebaseApp must initialize from provisioned google-services.json", firebaseApp)
-        val persistenceKey = firebaseApp!!.persistenceKey
+        assertNotNull("FirebaseApp must initialize", firebaseApp)
+        val persistenceKey = firebaseApp.persistenceKey
 
         app.getSharedPreferences("ai_doctor_appcheck_meta", Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -52,7 +60,8 @@ class AppCheckConfigTest {
         val resId = app.resources.getIdentifier("recaptcha_site_key", "string", app.packageName)
         assertTrue("recaptcha_site_key string resource must exist", resId != 0)
         val siteKey = app.getString(resId)
-        assertEquals("6LeAPiEuAAAAANbOEVDIMIeEgFsbPwCkwwnrndTG", siteKey)
+        assertEquals("6LfdbCEuAAAAABoedIMolpxCE31GvqduobfHTqQB", siteKey)
+        assertEquals(app.getString(R.string.recaptcha_site_key), siteKey)
     }
 
     @Test

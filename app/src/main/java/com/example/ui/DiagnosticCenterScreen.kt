@@ -118,6 +118,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.example.BuildConfig
+import com.example.data.ai.LocalizedDiagnosticFormatter
 import com.example.data.maintenance.MaintenanceScheduleStatus
 import com.example.data.model.CapabilityMatrixEntry
 import com.example.data.model.CapabilityTierCategory
@@ -450,10 +451,21 @@ fun DiagnosticCenterScreen(
                 vitals?.let { v ->
                     val batText = if (v.batteryVerified) "${v.batteryLevel}%" else strings.notCollectedLabel
                     val tempText = if (v.temperatureVerified) "${v.batteryTempC}°C" else strings.notCollectedLabel
+                    val locStatus = LocalizedDiagnosticFormatter.localizeBatteryStatus(v.batteryStatus, currentLanguage)
+                    val locHealth = LocalizedDiagnosticFormatter.localizeBatteryHealth(v.batteryHealth, currentLanguage)
+                    val locPlugged = if (isHindi) {
+                        when {
+                            v.batteryPlugged.contains("USB", true) -> "USB चार्जर"
+                            v.batteryPlugged.contains("AC", true) -> "एसी चार्जर"
+                            v.batteryPlugged.contains("Wireless", true) -> "वायरलेस चार्जर"
+                            v.batteryPlugged.contains("Battery", true) -> "बैटरी पर"
+                            else -> v.batteryPlugged
+                        }
+                    } else v.batteryPlugged
                     val powerDetail = if (isHindi) {
-                        "स्थिति: ${v.batteryStatus} • स्रोत: ${v.batteryPlugged}"
+                        "स्थिति: $locStatus • स्रोत: $locPlugged"
                     } else {
-                        "Status: ${v.batteryStatus} • Power source: ${v.batteryPlugged}"
+                        "Status: $locStatus • Power source: $locPlugged"
                     }
                     val powerPrompt = if (isHindi) {
                         "डॉक्टर, कृपया मेरी बैटरी स्वास्थ्य और तापमान ($tempText) का विश्लेषण करें।"
@@ -462,7 +474,7 @@ fun DiagnosticCenterScreen(
                     }
                     FuturisticCategoryCard(
                         title = strings.modPowerTitle,
-                        status = "$batText • $tempText (${v.batteryHealth})",
+                        status = "$batText • $tempText ($locHealth)",
                         detail = powerDetail,
                         testKey = "power",
                         icon = Icons.Default.BatteryChargingFull,
@@ -542,9 +554,10 @@ fun DiagnosticCenterScreen(
                     } else {
                         "Doctor, I want to test my internet latency and troubleshoot network connection."
                     }
+                    val locNet = LocalizedDiagnosticFormatter.localizeNetworkType(v.networkType, currentLanguage)
                     FuturisticCategoryCard(
                         title = strings.modNetworkTitle,
-                        status = "${v.networkType} • ${if (v.isInternetAvailable) strings.onlineConnected else strings.noConnection}",
+                        status = "$locNet • ${if (v.isInternetAvailable) strings.onlineConnected else strings.noConnection}",
                         detail = netDetail,
                         testKey = "network",
                         icon = Icons.Default.NetworkCheck,
@@ -588,10 +601,11 @@ fun DiagnosticCenterScreen(
                         v.batteryTempC > 38f -> if (isHindi) "तापमान वृद्धि चेतावनी (${v.batteryTempC}°C)" else "Thermal Rise Alert (${v.batteryTempC}°C)"
                         else -> if (isHindi) "सामान्य तापमान (${v.batteryTempC}°C)" else "Optimal Temperature (${v.batteryTempC}°C)"
                     }
+                    val locThermal = LocalizedDiagnosticFormatter.localizeThermalStatus(v.thermalStatus, currentLanguage)
                     val gamingDetail = if (isHindi) {
-                        "थर्मल: ${v.thermalStatus} • बैटरी सेवर: ${if (v.isPowerSaveMode) "चालू" else "बंद"} • एबीआई: ${v.cpuArchitecture}"
+                        "थर्मल: $locThermal • बैटरी सेवर: ${if (v.isPowerSaveMode) "चालू" else "बंद"} • एबीआई: ${v.cpuArchitecture}"
                     } else {
-                        "Thermal: ${v.thermalStatus} • PowerSaver: ${if (v.isPowerSaveMode) "ON" else "OFF"} • ABI: ${v.cpuArchitecture}"
+                        "Thermal: $locThermal • PowerSaver: ${if (v.isPowerSaveMode) "ON" else "OFF"} • ABI: ${v.cpuArchitecture}"
                     }
                     val gamingPrompt = if (isHindi) {
                         "डॉक्टर, गेमिंग के दौरान मेरा फोन गर्म होता है और एफपीएस कम हो जाते हैं। मुझे क्या सेटिंग करनी चाहिए?"
@@ -1353,7 +1367,7 @@ fun CapabilityMatrixCard(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "AUTO: $autoCount • PERM: $permCount • PANEL/SETTINGS: $panelCount • OS BLOCKED: $blockedCount • HW: $hwCount",
+                text = strings.capSummaryFormat(autoCount, permCount, panelCount, blockedCount, hwCount),
                 color = CyberTextMuted,
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace
@@ -1399,11 +1413,11 @@ fun CapabilityMatrixTierSection(
             catEntries.forEach { entry ->
                 val linkedAction = entry.guidedAlternativeActionId?.let { SafeRepairRegistry.findAction(it) }
                 val pillText = when (category) {
-                    CapabilityTierCategory.AUTO_EXECUTED -> if (entry.isCurrentlyExecutableOnDevice) "ACTIVE" else "UNAVAIL"
-                    CapabilityTierCategory.PERMISSION_GATED -> if (entry.isCurrentlyExecutableOnDevice) "GRANTED" else "PENDING"
-                    CapabilityTierCategory.IN_APP_PANEL_OR_SETTINGS -> "SETTINGS"
-                    CapabilityTierCategory.OS_SANDBOX_BLOCKED -> "OS BLOCKED"
-                    CapabilityTierCategory.HARDWARE_SERVICE_REQUIRED -> "SERVICE"
+                    CapabilityTierCategory.AUTO_EXECUTED -> if (entry.isCurrentlyExecutableOnDevice) strings.capPillActive else strings.capPillUnavail
+                    CapabilityTierCategory.PERMISSION_GATED -> if (entry.isCurrentlyExecutableOnDevice) strings.capPillGranted else strings.capPillPending
+                    CapabilityTierCategory.IN_APP_PANEL_OR_SETTINGS -> strings.capPillSettings
+                    CapabilityTierCategory.OS_SANDBOX_BLOCKED -> strings.capPillOsBlocked
+                    CapabilityTierCategory.HARDWARE_SERVICE_REQUIRED -> strings.capPillService
                 }
 
                 Surface(
@@ -1522,18 +1536,20 @@ fun OwnAppStorageMaintenanceCard(
                 fontSize = 10.5.sp,
                 lineHeight = 14.sp
             )
+            val isHindiCard = strings.languageCode.equals("Hindi", ignoreCase = true)
             if (breakdown != null) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = breakdown.formatSummaryLine(),
+                    text = LocalizedDiagnosticFormatter.localizeStorageBreakdown(breakdown, strings.languageCode),
                     color = CyberTextMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
             if (maintenanceStatus != null) {
+                val localizedState = LocalizedDiagnosticFormatter.localizeWorkState(maintenanceStatus.workStateName, strings.languageCode)
                 Text(
-                    text = "WorkManager: ${maintenanceStatus.workStateName} (${maintenanceStatus.activeConstraintsSummary})",
+                    text = "${strings.workManagerLabel}: $localizedState (${maintenanceStatus.activeConstraintsSummary})",
                     color = if (maintenanceStatus.isScheduled) CyberGreen else CyberTextMuted,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace
@@ -1541,8 +1557,13 @@ fun OwnAppStorageMaintenanceCard(
             }
             if (lastResult != null) {
                 Spacer(modifier = Modifier.height(4.dp))
+                val resSummary = if (isHindiCard) {
+                    "सफ़ाई पूर्ण: ${RealDeviceDiagnostics.formatBytes(lastResult.bytesFreed)} मुक्त • अस्थायी फ़ाइलें=${lastResult.tempFilesRemoved}, खराब थंबनेल=${lastResult.thumbnailsRepaired}"
+                } else {
+                    lastResult.summary
+                }
                 Text(
-                    text = lastResult.summary,
+                    text = resSummary,
                     color = if (lastResult.verifiedClean) CyberGreen else CyberAmber,
                     fontSize = 10.sp
                 )
@@ -1668,8 +1689,9 @@ fun PlaySafeSecurityScannerCard(
                     ScanVerdict.SUSPICIOUS_UNKNOWN -> CyberAmber
                     else -> CyberRed
                 }
+                val localizedVerdict = LocalizedDiagnosticFormatter.localizeScannerVerdict(scanReport.verdict, strings.languageCode)
                 Text(
-                    text = "${scanReport.fileName}: ${scanReport.verdict.label} (${scanReport.trueMimeType})",
+                    text = "${scanReport.fileName}: $localizedVerdict (${scanReport.trueMimeType})",
                     color = verdictColor,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1723,11 +1745,7 @@ fun PlaySafeSecurityScannerCard(
             if (urlReport != null) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (urlReport.isSuspicious) {
-                        "⚠ ${urlReport.normalizedHost}: ${urlReport.reasons.joinToString("; ")}"
-                    } else {
-                        "✓ Normalized host '${urlReport.normalizedHost}': HTTPS protocol clean"
-                    },
+                    text = LocalizedDiagnosticFormatter.localizeUrlSafetySummary(urlReport, strings.languageCode),
                     color = if (urlReport.isSuspicious) CyberAmber else CyberGreen,
                     fontSize = 10.sp
                 )

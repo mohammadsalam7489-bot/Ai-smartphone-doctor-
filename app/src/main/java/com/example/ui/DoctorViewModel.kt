@@ -29,6 +29,7 @@ import com.example.data.maintenance.MaintenanceScheduleStatus
 import com.example.data.maintenance.MaintenanceWorkScheduler
 import com.example.data.model.ActionType
 import com.example.data.model.AiServiceStatus
+import com.example.data.model.AutomationCapability
 import com.example.data.model.AutonomousRepairBundle
 import com.example.data.model.AutonomousRepairStep
 import com.example.data.model.AutonomousStepStatus
@@ -38,6 +39,10 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.DeviceVitals
 import com.example.data.model.DiagnosticHistoryItem
 import com.example.data.model.DoctorAction
+import com.example.data.model.LiveExecutionTracker
+import com.example.data.model.LiveRepairStage
+import com.example.data.model.LiveRepairVerdict
+import com.example.data.model.LiveStageState
 import com.example.data.model.RepairLevel
 import com.example.data.model.SenderType
 import com.example.data.model.VerificationOutcome
@@ -52,6 +57,7 @@ import com.example.data.repair.PipelineExecutionParams
 import com.example.data.repair.RepairPipelineEngine
 import com.example.data.repair.RepairPipelineReport
 import com.example.data.repair.RepairVerificationEngine
+import com.example.data.repair.ReversibleStateSnapshot
 import com.example.data.repair.SafeRepairActions
 import com.example.data.security.AppSecurityScanner
 import com.example.data.security.FileSecurityReport
@@ -165,6 +171,10 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
     val pendingAutonomousPlanConfirmation: StateFlow<Pair<String, AutonomousRepairBundle>?> =
         _pendingAutonomousPlanConfirmation.asStateFlow()
 
+    // Live Autonomous Repair Stage & Verdict Tracker
+    private val _liveExecutionTracker = MutableStateFlow<LiveExecutionTracker?>(null)
+    val liveExecutionTracker: StateFlow<LiveExecutionTracker?> = _liveExecutionTracker.asStateFlow()
+
     // Persistent Room-backed Diagnostic History
     val historyItems: StateFlow<List<DiagnosticHistoryItem>> by lazy {
         repository.historyItems.stateIn(
@@ -272,7 +282,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
     private fun updateSessionContextFromResponse(userQuery: String, response: DoctorResponse) {
         val current = _sessionContext.value
         val updated = when (response.intentHandled) {
-            ConversationIntent.SMALL_TALK -> current
+            ConversationIntent.SMALL_TALK,
+            ConversationIntent.DEVICE_STATUS_QUERY -> current
             ConversationIntent.CREATOR_IDENTITY -> current.copy(
                 lastAssistantSummary = response.replyText.take(500),
                 isCreatorConversationActive = true,
@@ -291,22 +302,57 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 activeProblemTitle = response.matchedProblemTitle ?: current.activeProblemTitle,
                 activeCategory = response.matchedCategory ?: current.activeCategory,
                 lastAssistantSummary = response.replyText.take(500),
-                followUpStepOffset = current.followUpStepOffset + 1
+                followUpStepOffset = current.followUpStepOffset + 1,
+                awaitingClarification = false,
+                clarifyingTurnCount = 0
             )
-            ConversationIntent.PROBLEM_REPORT -> {
-                val isClarify = response.matchedProblemId == "CLARIFY-REQUIRED"
-                val sameProblem = !isClarify && response.matchedProblemId != null &&
+            ConversationIntent.PROBLEM_CONFIRMATION -> {
+                val combinedQuery = listOfNotNull(current.lastSymptomQuery, userQuery)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                    .trim()
+                val sameProblem = response.matchedProblemId != null &&
                     response.matchedProblemId == current.activeProblemId
                 TroubleshootingSessionContext(
-                    activeProblemId = if (isClarify) current.activeProblemId else (response.matchedProblemId ?: response.repairPlan?.playbookId),
-                    activeProblemTitle = if (isClarify) current.activeProblemTitle else (response.matchedProblemTitle ?: response.repairPlan?.problemTitle),
-                    activeCategory = if (isClarify) current.activeCategory else response.matchedCategory,
-                    lastSymptomQuery = if (isClarify) (current.lastSymptomQuery ?: userQuery) else userQuery,
+                    activeProblemId = response.matchedProblemId ?: response.repairPlan?.playbookId ?: current.activeProblemId,
+                    activeProblemTitle = response.matchedProblemTitle ?: response.repairPlan?.problemTitle ?: current.activeProblemTitle,
+                    activeCategory = response.matchedCategory ?: current.activeCategory,
+                    lastSymptomQuery = combinedQuery.ifBlank { userQuery },
                     attemptedActionIds = if (sameProblem) current.attemptedActionIds else emptySet(),
                     failedActionIds = if (sameProblem) current.failedActionIds else emptySet(),
                     succeededActionIds = if (sameProblem) current.succeededActionIds else emptySet(),
                     lastAssistantSummary = response.replyText.take(500),
                     followUpStepOffset = if (sameProblem) current.followUpStepOffset else 0,
+                    awaitingClarification = false,
+                    clarifyingTurnCount = 0,
+                    isCreatorConversationActive = false,
+                    creatorTopicsDiscussed = current.creatorTopicsDiscussed,
+                    creatorTurnCount = current.creatorTurnCount,
+                    lastCreatorFacet = current.lastCreatorFacet
+                )
+            }
+            ConversationIntent.PROBLEM_REPORT -> {
+                val isStage1Clarify = response.autonomousBundle == null && response.actions.isEmpty()
+                val isGenericClarifyId = response.matchedProblemId == "CLARIFY-REQUIRED"
+                val resolvedProblemId = if (isGenericClarifyId) current.activeProblemId else (response.matchedProblemId ?: response.repairPlan?.playbookId)
+                val sameProblem = !isStage1Clarify && resolvedProblemId != null &&
+                    resolvedProblemId == current.activeProblemId
+                TroubleshootingSessionContext(
+                    activeProblemId = resolvedProblemId,
+                    activeProblemTitle = if (isGenericClarifyId) current.activeProblemTitle else (response.matchedProblemTitle ?: response.repairPlan?.problemTitle),
+                    activeCategory = if (isGenericClarifyId) current.activeCategory else response.matchedCategory,
+                    lastSymptomQuery = if (isStage1Clarify && isGenericClarifyId && !current.lastSymptomQuery.isNullOrBlank()) {
+                        "${current.lastSymptomQuery} $userQuery".trim()
+                    } else {
+                        userQuery
+                    },
+                    attemptedActionIds = if (sameProblem || isStage1Clarify) current.attemptedActionIds else emptySet(),
+                    failedActionIds = if (sameProblem || isStage1Clarify) current.failedActionIds else emptySet(),
+                    succeededActionIds = if (sameProblem || isStage1Clarify) current.succeededActionIds else emptySet(),
+                    lastAssistantSummary = response.replyText.take(500),
+                    followUpStepOffset = if (sameProblem) current.followUpStepOffset else 0,
+                    awaitingClarification = isStage1Clarify,
+                    clarifyingTurnCount = if (isStage1Clarify) current.clarifyingTurnCount + 1 else 0,
                     isCreatorConversationActive = false,
                     creatorTopicsDiscussed = current.creatorTopicsDiscussed,
                     creatorTurnCount = current.creatorTurnCount,
@@ -539,26 +585,32 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runOwnStorageHousekeeping() {
         val app = getApplication<Application>()
+        val activeLang = _currentLanguage.value
+        val isHindi = activeLang.equals("Hindi", ignoreCase = true)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 SafeStorageManager.runFullOwnAppHousekeeping(app)
             }
             _lastHousekeepingResult.value = result
             _storageBreakdown.value = result.breakdownAfter
-            _actionFeedback.value = result.summary
+            _actionFeedback.value = if (isHindi) {
+                "ऐप स्टोरेज साफ़ किया गया (${RealDeviceDiagnostics.formatBytes(result.bytesFreed)} मुक्त, अस्थायी फ़ाइलें=${result.tempFilesRemoved}, खराब थंबनेल=${result.thumbnailsRepaired})।"
+            } else {
+                result.summary
+            }
             runCatching {
                 repository.saveHistoryItem(
                     DiagnosticHistoryItem(
                         id = UUID.randomUUID().toString(),
                         timestamp = System.currentTimeMillis(),
-                        problemTitle = "Own-App Storage Housekeeping",
+                        problemTitle = if (isHindi) "ऐप स्टोरेज सफ़ाई" else "Own-App Storage Housekeeping",
                         category = "STORAGE HYGIENE",
                         diagnosisSummary = PrivacyRedactor.redactSensitiveData(result.summary),
                         actionExecuted = "SafeStorageManager.runFullOwnAppHousekeeping",
                         verificationStatus = if (result.verifiedClean) "Verified Fixed" else "Unresolved",
                         capabilityUsed = "OWN_APP",
-                        beforeSnapshot = result.breakdownBefore.formatSummaryLine(),
-                        afterSnapshot = result.breakdownAfter.formatSummaryLine(),
+                        beforeSnapshot = LocalizedDiagnosticFormatter.localizeStorageBreakdown(result.breakdownBefore, activeLang),
+                        afterSnapshot = LocalizedDiagnosticFormatter.localizeStorageBreakdown(result.breakdownAfter, activeLang),
                         aiModeUsed = _aiServiceStatus.value.badgeText
                     )
                 )
@@ -568,6 +620,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun scheduleMaintenanceWork() {
         val app = getApplication<Application>()
+        val activeLang = _currentLanguage.value
+        val isHindi = activeLang.equals("Hindi", ignoreCase = true)
         viewModelScope.launch {
             val scheduled = withContext(Dispatchers.IO) {
                 MaintenanceWorkScheduler.schedulePeriodicMaintenance(app)
@@ -576,37 +630,45 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { MaintenanceWorkScheduler.inspectStatus(app) }.getOrNull()
             }
             _maintenanceStatus.value = status
+            val stateLabel = LocalizedDiagnosticFormatter.localizeWorkState(status?.workStateName ?: "ENQUEUED", activeLang)
             _actionFeedback.value = if (scheduled) {
-                "Scheduled battery-safe WorkManager maintenance (${status?.workStateName ?: "ENQUEUED"})."
+                if (isHindi) "बैटरी-सुरक्षित रखरखाव कार्य शेड्यूल किया गया ($stateLabel)।"
+                else "Scheduled battery-safe WorkManager maintenance ($stateLabel)."
             } else {
-                "Could not schedule WorkManager periodic task."
+                if (isHindi) "आवधिक रखरखाव कार्य शेड्यूल नहीं हो सका।"
+                else "Could not schedule WorkManager periodic task."
             }
         }
     }
 
     fun scanUserSelectedFile(context: Context, uri: Uri, displayNameHint: String = "selected_file") {
+        val activeLang = _currentLanguage.value
+        val isHindi = activeLang.equals("Hindi", ignoreCase = true)
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 AppSecurityScanner.scanUserSelectedUri(context, uri, displayNameHint)
             }
             res.onSuccess { report ->
                 _lastSecurityScanReport.value = report
-                _actionFeedback.value = "Scan verdict: ${report.verdict.label} (${report.trueMimeType})"
+                val verdictText = LocalizedDiagnosticFormatter.localizeScannerVerdict(report.verdict, activeLang)
+                _actionFeedback.value = if (isHindi) {
+                    "स्कैन परिणाम: $verdictText (${report.trueMimeType})"
+                } else {
+                    "Scan verdict: $verdictText (${report.trueMimeType})"
+                }
             }.onFailure { err ->
-                _actionFeedback.value = err.localizedMessage ?: "Selected file could not be scanned."
+                _actionFeedback.value = err.localizedMessage
+                    ?: if (isHindi) "चुनी गई फ़ाइल स्कैन नहीं हो सकी।" else "Selected file could not be scanned."
             }
         }
     }
 
     fun checkUrlSafety(rawUrl: String) {
         if (rawUrl.isBlank()) return
+        val activeLang = _currentLanguage.value
         val report = AppSecurityScanner.inspectUrlSafety(rawUrl)
         _lastUrlCheckReport.value = report
-        _actionFeedback.value = if (report.isSuspicious) {
-            "Suspicious link indicators: ${report.reasons.joinToString()}"
-        } else {
-            "URL host verified normalized (${report.normalizedHost})."
-        }
+        _actionFeedback.value = LocalizedDiagnosticFormatter.localizeUrlSafetySummary(report, activeLang)
     }
 
     fun runBlueprintPipeline(queryOrIssueId: String, consentConfirmed: Boolean = false): RepairPipelineReport? {
@@ -625,6 +687,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startAutoFixScanAndRepair() {
+        val activeLang = _currentLanguage.value
+        val isHindi = activeLang.equals("Hindi", ignoreCase = true)
         val beforeVitals = RealDeviceDiagnostics.getDeviceVitals(getApplication())
         _vitals.value = beforeVitals
         _showAutoFixDialog.value = true
@@ -634,17 +698,22 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 delay(700)
-                val report = AutoFixEngine.executeSmartScanAndFix(getApplication(), beforeVitals)
+                val report = AutoFixEngine.executeSmartScanAndFix(getApplication(), beforeVitals, activeLang)
                 _autoFixReport.value = report
                 _isAutoFixRunning.value = false
                 refreshVitals()
 
+                val summaryText = if (isHindi) {
+                    "${report.autoFixedItems.size} वास्तविक API जाँच/सुधार चलाए गए (${RealDeviceDiagnostics.formatBytes(report.bytesCleared)} ऐप कैश साफ़)। ${report.restrictedItems.size} ओएस-सीमित आइटम निर्देशित।"
+                } else {
+                    "Ran ${report.autoFixedItems.size} real API checks/repairs (${RealDeviceDiagnostics.formatBytes(report.bytesCleared)} app cache cleared). ${report.restrictedItems.size} OS-restricted items guided."
+                }
                 val item = DiagnosticHistoryItem(
                     id = UUID.randomUUID().toString(),
                     timestamp = System.currentTimeMillis(),
-                    problemTitle = "Smart Auto-Fix & Telemetry Scan",
+                    problemTitle = if (isHindi) "स्मार्ट ऑटो-फ़िक्स और टेलीमेट्री स्कैन" else "Smart Auto-Fix & Telemetry Scan",
                     category = "AUTO-FIX",
-                    diagnosisSummary = "Ran ${report.autoFixedItems.size} real API checks/repairs (${RealDeviceDiagnostics.formatBytes(report.bytesCleared)} app cache cleared). ${report.restrictedItems.size} OS-restricted items guided.",
+                    diagnosisSummary = summaryText,
                     actionExecuted = "AutoFixEngine (Real Sandbox APIs)",
                     verificationStatus = "Verified Executed",
                     capabilityUsed = "NORMAL_API + MANUAL_SETTINGS",
@@ -658,7 +727,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
             } catch (t: Throwable) {
                 _isAutoFixRunning.value = false
                 _showAutoFixDialog.value = false
-                _actionFeedback.value = t.localizedMessage ?: "Auto-Fix scan encountered an error."
+                _actionFeedback.value = t.localizedMessage
+                    ?: if (isHindi) "ऑटो-फ़िक्स स्कैन में त्रुटि आई।" else "Auto-Fix scan encountered an error."
             }
         }
     }
@@ -668,7 +738,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun sendWelcomeMessage() {
-        val currentVitals = _vitals.value ?: RealDeviceDiagnostics.getDeviceVitals(getApplication())
+        val app = getApplication<Application>()
+        val currentVitals = _vitals.value ?: RealDeviceDiagnostics.getDeviceVitals(app)
         val strings = AppStrings.forLanguage(_currentLanguage.value)
         val welcomeText = strings.welcomeTemplate(currentVitals.brand, currentVitals.model)
 
@@ -679,7 +750,8 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 text = welcomeText,
                 actions = emptyList(),
                 aiStatus = _aiServiceStatus.value,
-                aiStatusDetail = _aiStatusDetail.value
+                aiStatusDetail = _aiStatusDetail.value,
+                responseLanguage = _currentLanguage.value
             )
         )
     }
@@ -696,12 +768,22 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                     Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true)
                 } else bitmap
 
+                val isHindi = _currentLanguage.value.equals("Hindi", ignoreCase = true)
                 _attachedScreenshot.value = scaled
                 _attachedScreenshotName.value = "screenshot_${System.currentTimeMillis()}.png"
-                _actionFeedback.value = "Screenshot attached. Please ensure no OTPs/passwords are visible."
+                _actionFeedback.value = if (isHindi) {
+                    "स्क्रीनशॉट संलग्न किया गया। कृपया सुनिश्चित करें कि कोई ओटीपी या पासवर्ड न दिखे।"
+                } else {
+                    "Screenshot attached. Please ensure no OTPs/passwords are visible."
+                }
             }
         } catch (e: Exception) {
-            _actionFeedback.value = "Could not load image: ${e.localizedMessage}"
+            val isHindi = _currentLanguage.value.equals("Hindi", ignoreCase = true)
+            _actionFeedback.value = if (isHindi) {
+                "चित्र लोड नहीं हो सका: ${e.localizedMessage}"
+            } else {
+                "Could not load image: ${e.localizedMessage}"
+            }
         }
     }
 
@@ -720,11 +802,16 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
 
         refreshVitals()
         val currentVitals = _vitals.value ?: RealDeviceDiagnostics.getDeviceVitals(getApplication())
+        val isHindi = _currentLanguage.value.equals("Hindi", ignoreCase = true)
 
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             sender = SenderType.USER,
-            text = if (trimmed.isNotBlank()) trimmed else "Doctor, please inspect this attached screenshot.",
+            text = when {
+                trimmed.isNotBlank() -> trimmed
+                isHindi -> "डॉक्टर, कृपया इस संलग्न स्क्रीनशॉट की जाँच करें।"
+                else -> "Doctor, please inspect this attached screenshot."
+            },
             attachedScreenshot = currentScreenshot,
             attachedScreenshotName = currentScreenshotName
         )
@@ -1037,43 +1124,130 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
         if (initialBundle.executableAutoSteps.isEmpty()) return
 
         val activeLang = targetMsg.responseLanguage ?: _currentLanguage.value
+        val isHindi = activeLang.equals(LanguageDetector.LANG_HINDI, ignoreCase = true)
         val beforeVitals = RealDeviceDiagnostics.getDeviceVitals(context)
         val beforeSnap = AutonomousRepairOrchestrator.formatVitalsSnapshotLine(beforeVitals, activeLang)
 
+        fun buildTracker(
+            stageDiag: LiveStageState = LiveStageState.COMPLETED,
+            stageGate: LiveStageState = LiveStageState.COMPLETED,
+            stageStrategy1: LiveStageState = LiveStageState.IN_PROGRESS,
+            stageVerify: LiveStageState = LiveStageState.PENDING,
+            stageRecovery: LiveStageState = LiveStageState.PENDING,
+            strategy1Detail: String = if (isHindi) "${initialBundle.executableAutoSteps.size} सुरक्षित कार्य चल रहे हैं" else "Running ${initialBundle.executableAutoSteps.size} safe step(s)",
+            verifyDetail: String = if (isHindi) "प्रतीक्षा में..." else "Awaiting post-repair telemetry...",
+            recoveryDetail: String = if (isHindi) "केवल विफलता पर सक्रिय" else "Standby (activates on failure/no shift)",
+            verdict: LiveRepairVerdict = LiveRepairVerdict.IN_PROGRESS,
+            rollbackApplied: Boolean = false,
+            rollbackSummary: String? = null,
+            showGuidedFallback: Boolean = false,
+            guidedSummary: String? = null
+        ): LiveExecutionTracker {
+            return LiveExecutionTracker(
+                workflowId = initialBundle.bundleId,
+                title = initialBundle.problemTitle,
+                stages = listOf(
+                    LiveRepairStage(
+                        id = "diagnose",
+                        title = if (isHindi) "1. सेंसर निदान और मूल कारण" else "1. Telemetry Diagnose & Root Cause",
+                        detail = beforeSnap,
+                        state = stageDiag
+                    ),
+                    LiveRepairStage(
+                        id = "gate",
+                        title = if (isHindi) "2. अनुमति व सत्यापित गेट" else "2. Permissions & Verified Gate",
+                        detail = if (isHindi) {
+                            "${initialBundle.executableAutoSteps.size} स्वचालित • ${initialBundle.permissionGatedSteps.size + initialBundle.guidedSettingsSteps.size} निर्देशित"
+                        } else {
+                            "${initialBundle.executableAutoSteps.size} auto • ${initialBundle.permissionGatedSteps.size + initialBundle.guidedSettingsSteps.size} guided"
+                        },
+                        state = stageGate
+                    ),
+                    LiveRepairStage(
+                        id = "strategy1",
+                        title = if (isHindi) "3. स्नैपशॉट और रणनीति #1" else "3. Snapshot & Strategy #1 Repair",
+                        detail = strategy1Detail,
+                        state = stageStrategy1
+                    ),
+                    LiveRepairStage(
+                        id = "verify",
+                        title = if (isHindi) "4. सुधार के बाद सत्यापन" else "4. Post-Repair Verify",
+                        detail = verifyDetail,
+                        state = stageVerify
+                    ),
+                    LiveRepairStage(
+                        id = "recovery",
+                        title = if (isHindi) "5. रोलबैक / रणनीति #2 रिकवरी" else "5. Rollback & Strategy #2 Recovery",
+                        detail = recoveryDetail,
+                        state = stageRecovery
+                    )
+                ),
+                verdict = verdict,
+                rollbackApplied = rollbackApplied,
+                rollbackSummary = rollbackSummary,
+                showGuidedFallback = showGuidedFallback,
+                guidedSummary = guidedSummary
+            )
+        }
+
+        fun publishProgress(bundleUpdate: AutonomousRepairBundle, tracker: LiveExecutionTracker) {
+            _liveExecutionTracker.value = tracker
+            _messages.value = _messages.value.map {
+                if (it.id == messageId) {
+                    it.copy(
+                        autonomousBundle = bundleUpdate.copy(liveTracker = tracker),
+                        liveTracker = tracker
+                    )
+                } else it
+            }
+        }
+
+        val initialTracker = buildTracker()
         val executingBundle = initialBundle.copy(
             isExecuting = true,
             beforeVitalsSummary = beforeSnap,
             executableAutoSteps = initialBundle.executableAutoSteps.map {
                 it.copy(status = AutonomousStepStatus.EXECUTING)
-            }
+            },
+            liveTracker = initialTracker
         )
-        _messages.value = _messages.value.map {
-            if (it.id == messageId) it.copy(autonomousBundle = executingBundle) else it
-        }
+        publishProgress(executingBundle, initialTracker)
 
         viewModelScope.launch {
             try {
                 val playbook = PlaybookRagRetriever.findById(lastMatchedPlaybookId)
+                val snapshotsByActionId = mutableMapOf<String, ReversibleStateSnapshot>()
                 val stepOutcomes = mutableListOf<Pair<AutonomousRepairStep, ActionResult>>()
 
                 for (step in initialBundle.executableAutoSteps) {
+                    SafeRepairActions.captureReversibleSnapshot(context, step.action.actionType)?.let { snap ->
+                        snapshotsByActionId[step.action.id] = snap
+                    }
                     val result = SafeRepairActions.executeActionAsync(
                         context = context,
                         action = step.action,
                         explicitDestructiveConfirmed = false,
-                        canWriteOverride = canWriteOverride
+                        canWriteOverride = canWriteOverride,
+                        language = activeLang
                     )
                     triedActionIdsInSession.add(step.action.id)
                     stepOutcomes.add(step to result)
                 }
 
-                // Re-collect live telemetry after autonomous repairs
-                val afterVitals = RealDeviceDiagnostics.getDeviceVitals(context)
-                _vitals.value = afterVitals
-                _capabilityMatrix.value = CapabilityMatrix.buildLiveMatrix(context, afterVitals, canWriteOverride)
-                val afterSnap = AutonomousRepairOrchestrator.formatVitalsSnapshotLine(afterVitals, activeLang)
+                // Publish Verify IN_PROGRESS
+                val verifyingTracker = buildTracker(
+                    stageStrategy1 = LiveStageState.COMPLETED,
+                    stageVerify = LiveStageState.IN_PROGRESS,
+                    strategy1Detail = if (isHindi) "प्राथमिक चरण निष्पादित — सेंसर तुलना शुरू" else "Primary repair executed — comparing live telemetry",
+                    verifyDetail = if (isHindi) "पहले बनाम बाद के सेंसर मापे जा रहे हैं..." else "Measuring before vs after device metrics..."
+                )
+                publishProgress(executingBundle, verifyingTracker)
 
-                val verifiedSteps = stepOutcomes.map { (step, result) ->
+                // Re-collect live telemetry after Strategy #1 repairs
+                var afterVitals = RealDeviceDiagnostics.getDeviceVitals(context)
+                var afterSnap = AutonomousRepairOrchestrator.formatVitalsSnapshotLine(afterVitals, activeLang)
+
+                val initialVerifiedSteps = stepOutcomes.map { (step, result) ->
                     val comparison = RepairVerificationEngine.verifyBeforeAfter(
                         action = step.action,
                         before = beforeVitals,
@@ -1096,9 +1270,101 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                         measuredDetails = result.measuredDetails,
                         beforeAfter = comparison
                     )
+                }.toMutableList()
+
+                // Rollback & Strategy #2 Automatic Recovery if any primary automatic step failed or produced no measurable shift
+                val rollbackNotes = mutableListOf<String>()
+                var strategy2Detail = if (isHindi) "रोलबैक या द्वितीय रणनीति की आवश्यकता नहीं पड़ी" else "Not needed — Strategy #1 succeeded cleanly"
+                var recoveryStageState = LiveStageState.SKIPPED
+
+                val degradedSteps = initialVerifiedSteps.filter {
+                    it.status == AutonomousStepStatus.BLOCKED_OR_FAILED || it.status == AutonomousStepStatus.EXECUTED_NO_SHIFT
+                }
+                if (degradedSteps.isNotEmpty()) {
+                    degradedSteps.forEach { badStep ->
+                        snapshotsByActionId[badStep.action.id]?.let { snap ->
+                            SafeRepairActions.restoreReversibleSnapshot(context, snap, activeLang)?.let { restored ->
+                                rollbackNotes.add(restored)
+                            }
+                        }
+                    }
+
+                    // Select untried safe Strategy #2 candidate
+                    val candidateAlt = RepairVerificationEngine.selectNextSafeAlternative(
+                        failedOrCurrentActionId = degradedSteps.first().action.id,
+                        playbook = playbook,
+                        alreadyTriedActionIds = triedActionIdsInSession,
+                        issueId = lastMatchedPlaybookId
+                    )
+
+                    if (candidateAlt != null &&
+                        !candidateAlt.isDestructive &&
+                        candidateAlt.capability == AutomationCapability.NORMAL_API &&
+                        candidateAlt.id !in triedActionIdsInSession
+                    ) {
+                        val altResult = SafeRepairActions.executeActionAsync(
+                            context = context,
+                            action = candidateAlt,
+                            explicitDestructiveConfirmed = false,
+                            canWriteOverride = canWriteOverride,
+                            language = activeLang
+                        )
+                        triedActionIdsInSession.add(candidateAlt.id)
+
+                        val postAltVitals = RealDeviceDiagnostics.getDeviceVitals(context)
+                        afterVitals = postAltVitals
+                        afterSnap = AutonomousRepairOrchestrator.formatVitalsSnapshotLine(afterVitals, activeLang)
+
+                        val altComparison = RepairVerificationEngine.verifyBeforeAfter(
+                            action = candidateAlt,
+                            before = beforeVitals,
+                            after = afterVitals,
+                            executionResult = altResult,
+                            playbook = playbook,
+                            alreadyTriedActionIds = triedActionIdsInSession,
+                            issueId = lastMatchedPlaybookId,
+                            language = activeLang
+                        )
+                        val altStatus = when (altComparison.outcome) {
+                            VerificationOutcome.VERIFIED_IMPROVED -> AutonomousStepStatus.VERIFIED_IMPROVED
+                            VerificationOutcome.NEEDS_USER_CONFIRMATION -> AutonomousStepStatus.NEEDS_USER_CONFIRMATION
+                            VerificationOutcome.NO_MEASURABLE_CHANGE -> AutonomousStepStatus.EXECUTED_NO_SHIFT
+                            VerificationOutcome.EXECUTION_FAILED -> AutonomousStepStatus.BLOCKED_OR_FAILED
+                        }
+                        initialVerifiedSteps.add(
+                            AutonomousRepairStep(
+                                action = candidateAlt,
+                                capability = candidateAlt.capability,
+                                permissionGranted = true,
+                                restrictionSummary = candidateAlt.whatWillChange,
+                                status = altStatus,
+                                resultMessage = altResult.message,
+                                measuredDetails = altResult.measuredDetails,
+                                beforeAfter = altComparison
+                            )
+                        )
+                        recoveryStageState = if (altStatus == AutonomousStepStatus.VERIFIED_IMPROVED || altStatus == AutonomousStepStatus.NEEDS_USER_CONFIRMATION) {
+                            LiveStageState.COMPLETED
+                        } else {
+                            LiveStageState.FAILED
+                        }
+                        val localizedAlt = LocalizedDiagnosticFormatter.localizeAction(candidateAlt, activeLang).title
+                        strategy2Detail = if (isHindi) {
+                            "रणनीति #2 ($localizedAlt): ${altResult.message}"
+                        } else {
+                            "Strategy #2 ($localizedAlt): ${altResult.message}"
+                        }
+                    } else {
+                        recoveryStageState = if (rollbackNotes.isNotEmpty()) LiveStageState.COMPLETED else LiveStageState.SKIPPED
+                        strategy2Detail = rollbackNotes.firstOrNull()
+                            ?: if (isHindi) "ओएस प्रतिबंध के कारण स्वचालित द्वितीय विकल्प उपलब्ध नहीं" else "No additional automatic Strategy #2 permitted within Android sandbox"
+                    }
                 }
 
-                // Persist attempted, failed, and succeeded actions so follow-ups never repeat failed steps
+                _vitals.value = afterVitals
+                _capabilityMatrix.value = CapabilityMatrix.buildLiveMatrix(context, afterVitals, canWriteOverride)
+
+                val verifiedSteps = initialVerifiedSteps.toList()
                 val failedBatchIds = verifiedSteps
                     .filter { it.status == AutonomousStepStatus.BLOCKED_OR_FAILED }
                     .map { it.action.id }
@@ -1119,14 +1385,50 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
 
                 val improvedCount = verifiedSteps.count { it.status == AutonomousStepStatus.VERIFIED_IMPROVED }
                 val needsConfirmStep = verifiedSteps.firstOrNull { it.status == AutonomousStepStatus.NEEDS_USER_CONFIRMATION }
+                val hasPermBlocked = verifiedSteps.any {
+                    it.status == AutonomousStepStatus.BLOCKED_OR_FAILED &&
+                        it.capability != AutomationCapability.NORMAL_API
+                } || initialBundle.permissionGatedSteps.isNotEmpty() || initialBundle.guidedSettingsSteps.isNotEmpty()
+
+                val finalVerdict = when {
+                    improvedCount > 0 || (failedBatchIds.isEmpty() && verifiedSteps.any { it.status == AutonomousStepStatus.NEEDS_USER_CONFIRMATION }) ->
+                        LiveRepairVerdict.COMPLETED
+                    hasPermBlocked && improvedCount == 0 ->
+                        LiveRepairVerdict.OS_RESTRICTED
+                    else ->
+                        LiveRepairVerdict.FAILED
+                }
+                val showGuidedFallback = finalVerdict != LiveRepairVerdict.COMPLETED
+                val guidedSummary = if (showGuidedFallback) {
+                    val guidedList = (initialBundle.permissionGatedSteps + initialBundle.guidedSettingsSteps)
+                        .take(3)
+                        .joinToString("; ") { LocalizedDiagnosticFormatter.localizeAction(it.action, activeLang).title }
+                    guidedList.ifBlank { initialBundle.osBlockedNotices.firstOrNull() }
+                } else null
+
                 val overallSummary = when (activeLang) {
                     LanguageDetector.LANG_HINDI ->
-                        "${verifiedSteps.size} स्वचालित चरण पूर्ण ($improvedCount में सत्यापित सुधार) • ${initialBundle.guidedSettingsSteps.size + initialBundle.permissionGatedSteps.size} कार्य उपयोगकर्ता सेटिंग्स/अनुमति पर निर्भर।"
+                        "${verifiedSteps.size} स्वचालित चरण पूर्ण ($improvedCount में सत्यापित सुधार) • परिणाम: ${if (finalVerdict == LiveRepairVerdict.COMPLETED) "पूर्ण" else "सीमित/मार्गदर्शित"}"
                     LanguageDetector.LANG_HINGLISH ->
-                        "${verifiedSteps.size} autonomous steps run hue ($improvedCount verified improved) • ${initialBundle.guidedSettingsSteps.size + initialBundle.permissionGatedSteps.size} steps OS settings/permission par hain."
+                        "${verifiedSteps.size} autonomous steps run hue ($improvedCount verified improved) • Verdict: ${finalVerdict.name}"
                     else ->
-                        "Executed ${verifiedSteps.size} safe step(s) ($improvedCount verified improved); ${initialBundle.guidedSettingsSteps.size + initialBundle.permissionGatedSteps.size} OS-restricted item(s) remain guided."
+                        "Executed ${verifiedSteps.size} safe step(s) ($improvedCount verified improved) • Verdict: ${finalVerdict.name}"
                 }
+
+                val rollbackSummary = rollbackNotes.takeIf { it.isNotEmpty() }?.joinToString(" ")
+                val finalTracker = buildTracker(
+                    stageStrategy1 = if (improvedCount > 0 || failedBatchIds.isEmpty()) LiveStageState.COMPLETED else LiveStageState.FAILED,
+                    stageVerify = LiveStageState.COMPLETED,
+                    stageRecovery = recoveryStageState,
+                    strategy1Detail = if (isHindi) "$improvedCount चरणों में सत्यापित सुधार" else "$improvedCount step(s) verified improved",
+                    verifyDetail = afterSnap,
+                    recoveryDetail = strategy2Detail,
+                    verdict = finalVerdict,
+                    rollbackApplied = rollbackNotes.isNotEmpty(),
+                    rollbackSummary = rollbackSummary,
+                    showGuidedFallback = showGuidedFallback,
+                    guidedSummary = guidedSummary
+                )
 
                 val completedBundle = executingBundle.copy(
                     executableAutoSteps = verifiedSteps,
@@ -1135,12 +1437,18 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                     beforeVitalsSummary = beforeSnap,
                     afterVitalsSummary = afterSnap,
                     overallOutcomeSummary = overallSummary,
-                    needsPhysicalConfirmation = needsConfirmStep != null
+                    needsPhysicalConfirmation = needsConfirmStep != null,
+                    liveTracker = finalTracker
                 )
 
                 val auditDetails = verifiedSteps.joinToString("\n") { s ->
-                    "• ${s.action.title}: ${s.resultMessage ?: "Done"} [${s.beforeAfter?.outcome?.label ?: s.status.name}]"
+                    val localizedTitle = LocalizedDiagnosticFormatter.localizeAction(s.action, activeLang).title
+                    val outcomeLbl = s.beforeAfter?.outcome?.let {
+                        LocalizedDiagnosticFormatter.localizeOutcomeLabel(it, activeLang)
+                    } ?: s.status.name
+                    "• $localizedTitle: ${s.resultMessage ?: "Done"} [$outcomeLbl]"
                 }
+                val rollbackBlock = if (!rollbackSummary.isNullOrBlank()) "\n\n↺ $rollbackSummary" else ""
 
                 val summaryHeader = when (activeLang) {
                     LanguageDetector.LANG_HINDI -> "**स्वचालित मरम्मत और सत्यापन रिपोर्ट:**"
@@ -1150,12 +1458,19 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 val reportMsg = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     sender = SenderType.DOCTOR,
-                    text = "$summaryHeader\n$overallSummary\n\n$auditDetails",
+                    text = "$summaryHeader\n$overallSummary\n\n$auditDetails$rollbackBlock",
                     verificationRequestedForAction = needsConfirmStep?.action,
-                    responseLanguage = activeLang
+                    responseLanguage = activeLang,
+                    liveTracker = finalTracker
                 )
+                _liveExecutionTracker.value = finalTracker
                 _messages.value = _messages.value.map {
-                    if (it.id == messageId) it.copy(autonomousBundle = completedBundle) else it
+                    if (it.id == messageId) {
+                        it.copy(
+                            autonomousBundle = completedBundle,
+                            liveTracker = finalTracker
+                        )
+                    } else it
                 } + reportMsg
                 _actionFeedback.value = overallSummary
 
@@ -1163,6 +1478,7 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 val verificationLabel = when {
                     improvedCount > 0 -> VerificationOutcome.VERIFIED_IMPROVED.label
                     needsConfirmStep != null -> VerificationOutcome.NEEDS_USER_CONFIRMATION.label
+                    failedBatchIds.isNotEmpty() -> VerificationOutcome.EXECUTION_FAILED.label
                     else -> VerificationOutcome.NO_MEASURABLE_CHANGE.label
                 }
 
@@ -1173,7 +1489,7 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                             timestamp = System.currentTimeMillis(),
                             problemTitle = initialBundle.problemTitle,
                             category = "AUTONOMOUS REPAIR",
-                            diagnosisSummary = "$overallSummary\n$auditDetails",
+                            diagnosisSummary = "$overallSummary\n$auditDetails$rollbackBlock",
                             actionExecuted = executedTitles,
                             verificationStatus = verificationLabel,
                             playbookId = lastMatchedPlaybookId,
@@ -1190,12 +1506,25 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
                 throw c
             } catch (t: Throwable) {
                 Log.e(TAG, "Autonomous batch execution failed safely", t)
+                val failTracker = buildTracker(
+                    stageStrategy1 = LiveStageState.FAILED,
+                    stageVerify = LiveStageState.SKIPPED,
+                    stageRecovery = LiveStageState.FAILED,
+                    strategy1Detail = t.localizedMessage ?: "Execution error",
+                    verifyDetail = "—",
+                    recoveryDetail = "—",
+                    verdict = LiveRepairVerdict.FAILED,
+                    showGuidedFallback = true,
+                    guidedSummary = t.localizedMessage
+                )
+                _liveExecutionTracker.value = failTracker
                 val failedBundle = executingBundle.copy(
                     isExecuting = false,
-                    overallOutcomeSummary = t.localizedMessage ?: "Autonomous execution failed"
+                    overallOutcomeSummary = t.localizedMessage ?: "Autonomous execution failed",
+                    liveTracker = failTracker
                 )
                 _messages.value = _messages.value.map {
-                    if (it.id == messageId) it.copy(autonomousBundle = failedBundle) else it
+                    if (it.id == messageId) it.copy(autonomousBundle = failedBundle, liveTracker = failTracker) else it
                 }
                 _actionFeedback.value = t.localizedMessage ?: "Autonomous execution failed"
             }
@@ -1207,13 +1536,18 @@ class DoctorViewModel(application: Application) : AndroidViewModel(application) 
         action: DoctorAction,
         explicitDestructiveConfirmed: Boolean
     ) {
+        val activeLang = _messages.value
+            .lastOrNull { it.sender == SenderType.DOCTOR && !it.responseLanguage.isNullOrBlank() }
+            ?.responseLanguage
+            ?: _currentLanguage.value
         viewModelScope.launch {
             try {
                 val beforeVitals = RealDeviceDiagnostics.getDeviceVitals(context)
                 val result: ActionResult = SafeRepairActions.executeActionAsync(
                     context = context,
                     action = action,
-                    explicitDestructiveConfirmed = explicitDestructiveConfirmed
+                    explicitDestructiveConfirmed = explicitDestructiveConfirmed,
+                    language = activeLang
                 )
                 _actionFeedback.value = result.message
 

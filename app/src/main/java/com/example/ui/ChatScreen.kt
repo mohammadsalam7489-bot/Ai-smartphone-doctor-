@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,7 +43,9 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -110,6 +114,9 @@ import com.example.data.model.BeforeAfterComparison
 import com.example.data.model.ChatMessage
 import com.example.data.model.DeviceVitals
 import com.example.data.model.DoctorAction
+import com.example.data.model.LiveExecutionTracker
+import com.example.data.model.LiveRepairVerdict
+import com.example.data.model.LiveStageState
 import com.example.data.model.RepairPlan
 import com.example.data.model.SenderType
 import com.example.data.model.VerificationOutcome
@@ -419,7 +426,8 @@ fun ChatScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 14.dp)
+                    .testTag("chat_lazy_column"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp)
             ) {
@@ -863,7 +871,7 @@ fun FuturisticVitalsHeaderStrip(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = vitals.networkType,
+                        text = LocalizedDiagnosticFormatter.localizeNetworkType(vitals.networkType, strings.languageCode),
                         color = CyberTextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -873,16 +881,29 @@ fun FuturisticVitalsHeaderStrip(
             }
 
             AnimatedVisibility(visible = expanded) {
+                val isHindiV = strings.languageCode.equals("Hindi", ignoreCase = true)
                 val tempDisplay = if (vitals.temperatureVerified) "${vitals.batteryTempC}°C" else strings.notCollectedLabel
+                val thermalDisplay = LocalizedDiagnosticFormatter.localizeThermalStatus(vitals.thermalStatus, strings.languageCode)
                 val storageDisplay = if (vitals.storageVerified) {
                     "${RealDeviceDiagnostics.formatBytes(vitals.storageTotalBytes)} (${vitals.storageUsedPercent}%)"
                 } else strings.notCollectedLabel
                 val ramDisplay = if (vitals.ramVerified) {
-                    "${RealDeviceDiagnostics.formatBytes(vitals.ramTotalBytes)} (${vitals.ramUsedPercent}%, LowMem: ${vitals.isLowMemory})"
+                    val lowMemLbl = if (isHindiV) {
+                        "कम मेमोरी: ${if (vitals.isLowMemory) "हाँ" else "नहीं"}"
+                    } else {
+                        "LowMem: ${vitals.isLowMemory}"
+                    }
+                    "${RealDeviceDiagnostics.formatBytes(vitals.ramTotalBytes)} (${vitals.ramUsedPercent}%, $lowMemLbl)"
                 } else strings.notCollectedLabel
                 val displayStr = if (vitals.displayVerified) {
                     "${vitals.displayResolution} @ ${vitals.refreshRate.toInt()}Hz (${if (vitals.screenTimeoutSeconds >= 0) "${vitals.screenTimeoutSeconds}s" else strings.notCollectedLabel})"
                 } else strings.notCollectedLabel
+                val pwrSaveTxt = if (isHindiV) {
+                    if (vitals.isPowerSaveMode) "चालू" else "बंद"
+                } else {
+                    if (vitals.isPowerSaveMode) "ON" else "OFF"
+                }
+                val pwrSaveLabel = if (isHindiV) "बैटरी सेवर" else "PowerSaver"
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     HorizontalDivider(color = CyberCardBorder)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -895,7 +916,7 @@ fun FuturisticVitalsHeaderStrip(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "• ${strings.modPowerTitle}: $tempDisplay (${vitals.thermalStatus}) • PowerSaver: ${if (vitals.isPowerSaveMode) "ON" else "OFF"}\n" +
+                        text = "• ${strings.modPowerTitle}: $tempDisplay ($thermalDisplay) • $pwrSaveLabel: $pwrSaveTxt\n" +
                                 "• ${strings.metricStorage}: $storageDisplay\n" +
                                 "• ${strings.metricRamUsed}: $ramDisplay\n" +
                                 "• ${strings.hwNetworkTitle}: Wi-Fi=${vitals.isWifiEnabled}, BT=${vitals.isBluetoothEnabled}, Ringer=${vitals.ringerMode}\n" +
@@ -1088,6 +1109,16 @@ fun FuturisticMessageBubble(
                         }
                     }
                 }
+            }
+
+            val activeLiveTracker = message.liveTracker ?: message.autonomousBundle?.liveTracker
+            activeLiveTracker?.let { tracker ->
+                Spacer(modifier = Modifier.height(8.dp))
+                LiveExecutionProgressCard(
+                    messageId = message.id,
+                    tracker = tracker,
+                    strings = msgStrings
+                )
             }
 
             message.repairPlan?.let { plan ->
@@ -1477,11 +1508,8 @@ fun AutonomousRepairPlanCard(
                         fontFamily = FontFamily.Monospace
                     )
                 }
-                val summaryBadge = buildString {
-                    append("${bundle.executableAutoSteps.size} AUTO")
-                    val guidedCount = bundle.permissionGatedSteps.size + bundle.guidedSettingsSteps.size
-                    if (guidedCount > 0) append(" • $guidedCount GUIDED")
-                }
+                val guidedCount = bundle.permissionGatedSteps.size + bundle.guidedSettingsSteps.size
+                val summaryBadge = strings.autoStepsBadge(bundle.executableAutoSteps.size, guidedCount)
                 Surface(
                     color = CyberSurfaceVariant,
                     shape = RoundedCornerShape(6.dp)
@@ -1588,7 +1616,9 @@ fun AutonomousRepairPlanCard(
                 }
             }
 
-            if (bundle.permissionGatedSteps.isNotEmpty() || bundle.guidedSettingsSteps.isNotEmpty()) {
+            val hideGuidedAfterCleanSuccess = bundle.liveTracker?.verdict == LiveRepairVerdict.COMPLETED &&
+                bundle.liveTracker.showGuidedFallback == false
+            if (!hideGuidedAfterCleanSuccess && (bundle.permissionGatedSteps.isNotEmpty() || bundle.guidedSettingsSteps.isNotEmpty())) {
                 Text(
                     text = strings.permissionSettingsActionsHeader,
                     color = CyberAmber,
@@ -1740,7 +1770,7 @@ fun AutonomousRepairPlanCard(
                 }
             }
 
-            if (bundle.hardwareEscalationNotes.isNotEmpty()) {
+            if (bundle.hardwareEscalationNotes.isNotEmpty() && !hideGuidedAfterCleanSuccess) {
                 Surface(
                     color = CyberRed.copy(alpha = 0.08f),
                     border = androidx.compose.foundation.BorderStroke(1.dp, CyberRed.copy(alpha = 0.45f)),
@@ -1775,6 +1805,173 @@ fun AutonomousRepairPlanCard(
                                 lineHeight = 14.sp
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveExecutionProgressCard(
+    messageId: String,
+    tracker: LiveExecutionTracker,
+    strings: LocalizedStrings
+) {
+    val (verdictLabel, verdictColor) = when (tracker.verdict) {
+        LiveRepairVerdict.IN_PROGRESS -> strings.liveVerdictInProgress to CyberCyan
+        LiveRepairVerdict.COMPLETED -> strings.liveVerdictCompleted to CyberGreen
+        LiveRepairVerdict.FAILED -> strings.liveVerdictFailed to CyberRed
+        LiveRepairVerdict.OS_RESTRICTED -> strings.liveVerdictOsRestricted to CyberAmber
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("live_progress_card_$messageId"),
+        shape = RoundedCornerShape(14.dp),
+        color = CyberCard,
+        border = androidx.compose.foundation.BorderStroke(1.dp, verdictColor.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = strings.liveExecutionTitle,
+                        tint = verdictColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = strings.liveExecutionTitle,
+                        color = verdictColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Surface(
+                    color = verdictColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.testTag("live_verdict_badge_$messageId")
+                ) {
+                    Text(
+                        text = verdictLabel,
+                        color = verdictColor,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            tracker.stages.forEach { stage ->
+                val stageColor = when (stage.state) {
+                    LiveStageState.COMPLETED -> CyberGreen
+                    LiveStageState.IN_PROGRESS -> CyberCyan
+                    LiveStageState.FAILED -> CyberRed
+                    LiveStageState.SKIPPED, LiveStageState.PENDING -> CyberTextMuted
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_stage_${messageId}_${stage.id}"),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    if (stage.state == LiveStageState.IN_PROGRESS) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .padding(top = 2.dp),
+                            strokeWidth = 2.dp,
+                            color = CyberCyan
+                        )
+                    } else {
+                        val stageIcon = when (stage.state) {
+                            LiveStageState.COMPLETED -> Icons.Default.CheckCircle
+                            LiveStageState.FAILED -> Icons.Default.ErrorOutline
+                            else -> Icons.Default.Settings
+                        }
+                        Icon(
+                            imageVector = stageIcon,
+                            contentDescription = stage.title,
+                            tint = stageColor,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .padding(top = 1.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stage.title,
+                            color = if (stage.state == LiveStageState.SKIPPED) CyberTextMuted else CyberTextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (stage.detail.isNotBlank()) {
+                            Text(
+                                text = stage.detail,
+                                color = stageColor,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (tracker.rollbackApplied && !tracker.rollbackSummary.isNullOrBlank()) {
+                Surface(
+                    color = CyberAmber.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CyberAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${strings.liveRollbackLabel}: ${tracker.rollbackSummary}",
+                        color = CyberAmber,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            if (tracker.showGuidedFallback && !tracker.guidedSummary.isNullOrBlank()) {
+                Surface(
+                    color = CyberSurfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_guided_fallback_$messageId")
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Text(
+                            text = strings.liveGuidedFallbackTitle,
+                            color = CyberCyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = tracker.guidedSummary,
+                            color = CyberTextSecondary,
+                            fontSize = 10.sp
+                        )
                     }
                 }
             }
@@ -2006,86 +2203,71 @@ fun QuickStartStarterCard(
     onRunAutoFix: () -> Unit,
     onQuickPrompt: (String) -> Unit
 ) {
-    Column(
+    val chips = listOf(
+        Triple(strings.chipBatteryLabel, strings.chipBatteryPrompt, "symptom_chip_0_0"),
+        Triple(strings.chipHangLabel, strings.chipHangPrompt, "symptom_chip_0_1"),
+        Triple(strings.chipWifiLabel, strings.chipWifiPrompt, "symptom_chip_1_0"),
+        Triple(strings.chipHeatLabel, strings.chipHeatPrompt, "symptom_chip_1_1")
+    )
+    LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = CyberCyan.copy(alpha = 0.12f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onRunAutoFix() }
-                .testTag("starter_autofix_card")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+        item(key = "starter_autofix_pill") {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = CyberCyan.copy(alpha = 0.14f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable { onRunAutoFix() }
+                    .testTag("starter_autofix_card")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Bolt,
-                    contentDescription = strings.autoBadge,
-                    tint = CyberCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.autoFixStarterTitle,
-                        color = CyberTextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = strings.autoBadge,
+                        tint = CyberCyan,
+                        modifier = Modifier.size(16.dp)
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = strings.autoFixStarterSubtitle,
-                        color = CyberTextSecondary,
-                        fontSize = 11.sp
+                        text = strings.oneTapAutoFixTitle,
+                        color = CyberCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
             }
         }
-
-        val row1 = listOf(
-            strings.chipBatteryLabel to strings.chipBatteryPrompt,
-            strings.chipHangLabel to strings.chipHangPrompt
-        )
-        val row2 = listOf(
-            strings.chipWifiLabel to strings.chipWifiPrompt,
-            strings.chipHeatLabel to strings.chipHeatPrompt
-        )
-        listOf(row1, row2).forEachIndexed { rowIdx, pair ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        items(chips, key = { it.third }) { (label, prompt, tag) ->
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = CyberCard,
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable { onQuickPrompt(prompt) }
+                    .testTag(tag)
             ) {
-                pair.forEachIndexed { colIdx, (label, prompt) ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CyberCard,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clickable { onQuickPrompt(prompt) }
-                            .testTag("symptom_chip_${rowIdx}_$colIdx")
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = label,
-                                color = CyberTextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = CyberTextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

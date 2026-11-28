@@ -224,7 +224,7 @@ class AiDoctorConversationAndRepairTest {
         val service = AiDoctorService(aiProxyUrl = "")
         val vitals = sampleVitals()
 
-        // Turn 1: User reports problem
+        // Turn 1: User reports problem -> Clarify first
         val turn1Resp = service.buildStructuredFallbackResponse(
             userProblem = "Mera speaker sound kaam nahi kar raha hai",
             vitals = vitals,
@@ -234,13 +234,32 @@ class AiDoctorConversationAndRepairTest {
         )
         assertEquals(ConversationIntent.PROBLEM_REPORT, turn1Resp.intentHandled)
         assertNotNull(turn1Resp.matchedProblemId)
-        val failedFirstActionId = turn1Resp.actions.firstOrNull()?.id ?: "auto_fix_audio_routing"
+        assertTrue("Turn 1 asks clarifying questions before actions", turn1Resp.actions.isEmpty())
 
-        // Simulate turn 1 action was attempted & failed
+        // Turn 1b: User confirms details -> Stage 2 presents solution + actions
+        val confirmResp = service.buildStructuredFallbackResponse(
+            userProblem = "Haan loudspeaker mein bilkul aawaz nahi aa rahi",
+            vitals = vitals,
+            context = app,
+            language = LanguageDetector.LANG_ENGLISH,
+            sessionContext = TroubleshootingSessionContext(
+                activeProblemId = turn1Resp.matchedProblemId,
+                activeProblemTitle = turn1Resp.matchedProblemTitle,
+                activeCategory = turn1Resp.matchedCategory,
+                lastSymptomQuery = "Mera speaker sound kaam nahi kar raha hai",
+                awaitingClarification = true,
+                clarifyingTurnCount = 1
+            )
+        )
+        assertEquals(ConversationIntent.PROBLEM_CONFIRMATION, confirmResp.intentHandled)
+        assertTrue(confirmResp.actions.isNotEmpty())
+        val failedFirstActionId = confirmResp.actions.firstOrNull()?.id ?: "auto_fix_audio_routing"
+
+        // Simulate Turn 1b action was attempted & failed
         var session = TroubleshootingSessionContext(
-            activeProblemId = turn1Resp.matchedProblemId,
-            activeProblemTitle = turn1Resp.matchedProblemTitle,
-            activeCategory = turn1Resp.matchedCategory,
+            activeProblemId = confirmResp.matchedProblemId,
+            activeProblemTitle = confirmResp.matchedProblemTitle,
+            activeCategory = confirmResp.matchedCategory,
             lastSymptomQuery = "Mera speaker sound kaam nahi kar raha hai",
             attemptedActionIds = setOf(failedFirstActionId),
             failedActionIds = setOf(failedFirstActionId),
@@ -388,7 +407,8 @@ class AiDoctorConversationAndRepairTest {
             userProblem = "Clear WhatsApp app cache and fix app crash",
             vitals = sampleVitals(),
             context = app,
-            language = LanguageDetector.LANG_ENGLISH
+            language = LanguageDetector.LANG_ENGLISH,
+            intentOverride = ConversationIntent.PROBLEM_CONFIRMATION
         )
         val bundle = response.autonomousBundle
         assertNotNull(bundle)

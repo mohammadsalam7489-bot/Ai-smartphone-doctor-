@@ -2,10 +2,13 @@ package com.example
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.DoctorViewModel
 import com.example.ui.MainAppScreen
@@ -17,7 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class ChatUiSmokeTest {
 
     @get:Rule
@@ -37,6 +40,8 @@ class ChatUiSmokeTest {
 
         // Core controls and clean starter card are visible
         composeTestRule.onNodeWithTag("toggle_vitals_pill").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_lazy_column")
+            .performScrollToNode(hasTestTag("starter_autofix_card"))
         composeTestRule.onNodeWithTag("starter_autofix_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("problem_input_field").assertIsDisplayed()
         composeTestRule.onNodeWithTag("toggle_attach_menu_button").assertIsDisplayed()
@@ -79,7 +84,7 @@ class ChatUiSmokeTest {
 
         composeTestRule.onNodeWithTag("nav_tab_guides").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("KNOWLEDGE DATABASE v2.0").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("guides_header_title").assertIsDisplayed().assertTextEquals("Guides")
 
         composeTestRule.onNodeWithTag("nav_tab_history").performClick()
         composeTestRule.waitForIdle()

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.ai.LocalizedDiagnosticFormatter
 import com.example.data.model.DoctorAction
 import com.example.data.repair.AutoFixItem
 import com.example.data.repair.AutoFixReport
@@ -409,7 +410,7 @@ private fun ResultsStateView(
         }
 
         items(report.autoFixedItems, key = { it.id }) { item ->
-            AutoFixedCard(item)
+            AutoFixedCard(item, strings)
         }
 
         // Section 2: Restricted Issues (Requiring User Approval or System Settings)
@@ -471,7 +472,7 @@ private fun ResultsStateView(
 }
 
 @Composable
-private fun AutoFixedCard(item: AutoFixItem) {
+private fun AutoFixedCard(item: AutoFixItem, strings: LocalizedStrings) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = CyberCard,
@@ -518,7 +519,7 @@ private fun AutoFixedCard(item: AutoFixItem) {
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
-                            text = item.capability.badgeLabel,
+                            text = LocalizedDiagnosticFormatter.localizeCapabilityBadge(item.capability, strings.languageCode),
                             color = CyberCyan,
                             fontSize = 8.5.sp,
                             fontWeight = FontWeight.Bold,

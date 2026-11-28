@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ai.LocalizedDiagnosticFormatter
 import com.example.data.model.DiagnosticHistoryItem
 import com.example.ui.components.LanguageToggleSwitch
 import com.example.ui.i18n.AppStrings
@@ -265,11 +266,26 @@ fun FuturisticHistoryCard(
     item: DiagnosticHistoryItem,
     strings: LocalizedStrings = AppStrings.English
 ) {
+    val isHindi = strings.languageCode.equals("Hindi", ignoreCase = true)
     val (statusColor, statusIcon) = when {
-        item.verificationStatus.contains("Verified", ignoreCase = true) -> CyberGreen to Icons.Default.CheckCircle
+        item.verificationStatus.contains("Verified", ignoreCase = true) ||
+            item.verificationStatus.contains("सत्यापित") ||
+            item.verificationStatus.contains("सुधार") -> CyberGreen to Icons.Default.CheckCircle
         item.verificationStatus.contains("Needs User", ignoreCase = true) ||
-            item.verificationStatus.contains("Partially", ignoreCase = true) -> CyberAmber to Icons.Default.PendingActions
+            item.verificationStatus.contains("Partially", ignoreCase = true) ||
+            item.verificationStatus.contains("पुष्टि") -> CyberAmber to Icons.Default.PendingActions
         else -> CyberRed to Icons.Default.ErrorOutline
+    }
+    val displayCategory = LocalizedDiagnosticFormatter.localizeHistoryCategory(item.category, strings.languageCode)
+    val displayCapability = item.capabilityUsed?.let { cap ->
+        if (!isHindi) cap
+        else cap
+            .replace("AUTO API", "स्वतः API")
+            .replace("SPECIAL PERM", "विशेष अनुमति")
+            .replace("SYSTEM SETTINGS", "सिस्टम सेटिंग्स")
+            .replace("NORMAL_API", "स्वतः API")
+            .replace("MANUAL_SETTINGS", "सिस्टम सेटिंग्स")
+            .replace("OWN_APP", "ऐप सैंडबॉक्स")
     }
 
     Surface(
@@ -293,7 +309,7 @@ fun FuturisticHistoryCard(
                         border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder)
                     ) {
                         Text(
-                            text = item.category.uppercase(),
+                            text = if (isHindi) displayCategory else displayCategory.uppercase(),
                             color = CyberCyan,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -302,14 +318,14 @@ fun FuturisticHistoryCard(
                         )
                     }
 
-                    if (!item.capabilityUsed.isNullOrBlank()) {
+                    if (!displayCapability.isNullOrBlank()) {
                         Surface(
                             color = CyberSurface,
                             shape = RoundedCornerShape(6.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder)
                         ) {
                             Text(
-                                text = item.capabilityUsed,
+                                text = displayCapability,
                                 color = CyberTextSecondary,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 9.sp,
@@ -415,8 +431,9 @@ fun FuturisticHistoryCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
+                    val localizedStatus = LocalizedDiagnosticFormatter.localizeVerificationStatus(item.verificationStatus, strings.languageCode)
                     Text(
-                        text = item.verificationStatus.uppercase(),
+                        text = if (isHindi) localizedStatus else localizedStatus.uppercase(),
                         fontWeight = FontWeight.Bold,
                         color = statusColor,
                         fontSize = 11.sp,

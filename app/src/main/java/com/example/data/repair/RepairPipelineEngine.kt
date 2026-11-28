@@ -62,6 +62,50 @@ object RepairPipelineEngine {
         val brightnessMode: Int
     )
 
+    /**
+     * Explicit verified-handler allowlist: only handlers backed by real Android API mutations/checks
+     * AND independent postcondition verification in Stage 7 are permitted to execute autonomously.
+     * Unverified handlers (or sandboxed operations like 3rd-party adware removal) are gated out in Stage 3.
+     */
+    val VERIFIED_EXECUTABLE_HANDLERS: Set<String> = setOf(
+        "handler_storage_housekeeping",
+        "handler_clear_own_cache",
+        "handler_storage_volume_check",
+        "handler_schedule_maintenance",
+        "handler_cancel_stale_notification",
+        "handler_notification_audit",
+        "handler_memory_and_cache",
+        "handler_no_question_auto_diag",
+        "handler_idempotent_health_check",
+        "handler_network_socket_audit",
+        "handler_thermal_audit",
+        "handler_audio_repair_with_rollback",
+        "handler_rollback_audio_state",
+        "handler_rollback_display_settings",
+        "handler_security_uri_scan",
+        "handler_security_disguised_check",
+        "handler_security_unknown_honest",
+        "handler_security_quarantine_app_folder",
+        "handler_resumable_folder_scan",
+        "handler_url_safety_check",
+        "handler_threat_feed_atomic",
+        "handler_verify_update_integrity",
+        "handler_privacy_redaction_check",
+        "handler_privacy_audit",
+        "handler_privacy_retention_purge",
+        "handler_clear_session_cache",
+        "handler_compatibility_audit",
+        "handler_offline_kb_integrity",
+        "handler_verification_gate_check",
+        "handler_destructive_guard"
+    )
+
+    fun isWorkflowAutonomousVerified(definition: RepairDefinition): Boolean {
+        if (definition.risk == BlueprintRiskLevel.UNSUPPORTED) return false
+        if (definition.actionHandlerId == "handler_unsupported_sandbox") return false
+        return definition.actionHandlerId in VERIFIED_EXECUTABLE_HANDLERS
+    }
+
     private data class ExecutionContextState(
         var audioSnapshot: AudioSnapshot? = null,
         var displaySnapshot: DisplaySnapshot? = null,
@@ -114,13 +158,14 @@ object RepairPipelineEngine {
     fun executePipeline(
         context: Context,
         queryOrIssueId: String,
-        params: PipelineExecutionParams = PipelineExecutionParams()
+        params: PipelineExecutionParams = PipelineExecutionParams(),
+        catalog: List<RepairDefinition> = BlueprintRepairCatalog.allDefinitions
     ): RepairPipelineReport {
         val traces = mutableListOf<PipelineStageTrace>()
         val isHindi = params.language.equals(LanguageDetector.LANG_HINDI, ignoreCase = true)
 
         // Stage 1: Understand
-        val definition = understandIssue(queryOrIssueId)
+        val definition = understandIssue(queryOrIssueId, catalog)
             ?: return RepairPipelineReport(
                 issueId = "UNMAPPED",
                 categoryName = "Unmapped Symptom",
@@ -202,19 +247,26 @@ object RepairPipelineEngine {
             )
         }
 
-        // Stage 3: Capability Gate (Unsupported / OS Sandbox / API Range / Missing Permissions)
-        if (definition.risk == BlueprintRiskLevel.UNSUPPORTED ||
-            effectiveApi !in definition.supportedAndroidApi ||
-            definition.actionHandlerId == "handler_unsupported_sandbox"
+        // Stage 3: Capability & Verification Gate (Unsupported / OS Sandbox / Unverified Handler / API Range)
+        if (!isWorkflowAutonomousVerified(definition) ||
+            effectiveApi !in definition.supportedAndroidApi
         ) {
             val unsupportedMsg = definition.unsupportedReason
-                ?: "Operation '${definition.issueId}' is outside normal Android sandbox permissions (API $effectiveApi)."
+                ?: if (definition.actionHandlerId !in VERIFIED_EXECUTABLE_HANDLERS) {
+                    if (isHindi) {
+                        "वर्कफ़्लो '${definition.issueId}' अभी स्वचालित सत्यापन गेट पर सक्रिय नहीं है — केवल सुरक्षित मार्गदर्शन उपलब्ध है।"
+                    } else {
+                        "Workflow '${definition.issueId}' (${definition.actionHandlerId}) is gated until independent verification tests pass."
+                    }
+                } else {
+                    "Operation '${definition.issueId}' is outside normal Android sandbox permissions (API $effectiveApi)."
+                }
             traces.add(PipelineStageTrace(3, "Capability Gate", false, unsupportedMsg))
             val verifyUnsupported = RepairVerificationResult(
                 passed = false,
                 testName = "capability_gate",
                 observedSummary = unsupportedMsg,
-                failureReason = "Unsupported by Android OS sandbox"
+                failureReason = "Unsupported or gated by verification policy"
             )
             PrivacyRedactor.recordAnonymizedOutcome(
                 context,

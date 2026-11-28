@@ -8,6 +8,9 @@ import com.example.data.model.DoctorAction
 import com.example.data.model.OemCompatibilityProfile
 import com.example.data.model.RiskClassification
 import com.example.data.model.VerificationOutcome
+import com.example.data.security.ScanVerdict
+import com.example.data.security.UrlSafetyReport
+import com.example.data.storage.AppStorageBreakdown
 import java.util.Locale
 
 data class LocalizedActionText(
@@ -117,6 +120,154 @@ object LocalizedDiagnosticFormatter {
             }
             add("Health Score (Calculated strictly from verified collectors): ${vitals.healthScore}/100")
         }
+    }
+
+    /**
+     * Answers ONLY the specific telemetry metric(s) the user asked about (e.g. battery %, storage free, RAM, temp)
+     * without dumping unrelated hardware diagnostics.
+     */
+    fun buildExactRequestedTelemetryReply(
+        query: String,
+        vitals: DeviceVitals,
+        language: String
+    ): String {
+        val metrics = ConversationContextManager.extractRequestedMetrics(query)
+        val lines = mutableListOf<String>()
+
+        if (TelemetryMetricType.BATTERY in metrics) {
+            lines += when (language) {
+                LanguageDetector.LANG_HINDI -> if (vitals.batteryVerified) {
+                    "आपके फोन की बैटरी अभी ${vitals.batteryLevel}% है (${translateBatteryStatusHi(vitals.batteryStatus)} • स्वास्थ्य: ${translateBatteryHealthHi(vitals.batteryHealth)})।"
+                } else {
+                    "बैटरी स्तर अभी डिवाइस सेंसर से एकत्र नहीं हो सका।"
+                }
+                LanguageDetector.LANG_HINGLISH -> if (vitals.batteryVerified) {
+                    "Abhi aapke phone ki battery ${vitals.batteryLevel}% hai (${vitals.batteryStatus} • Health: ${vitals.batteryHealth})."
+                } else {
+                    "Abhi device se battery reading collect nahi ho paayi."
+                }
+                else -> if (vitals.batteryVerified) {
+                    "Your battery is currently at ${vitals.batteryLevel}% (${vitals.batteryStatus}, Health: ${vitals.batteryHealth})."
+                } else {
+                    "Battery level could not be read from the device sensor right now."
+                }
+            }
+        }
+
+        if (TelemetryMetricType.STORAGE in metrics) {
+            lines += when (language) {
+                LanguageDetector.LANG_HINDI -> if (vitals.storageVerified) {
+                    "आंतरिक स्टोरेज में ${RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes)} खाली है (कुल ${RealDeviceDiagnostics.formatBytes(vitals.storageTotalBytes)}, ${vitals.storageUsedPercent}% उपयोग)।"
+                } else {
+                    "स्टोरेज जानकारी अभी एकत्र नहीं हो सकी।"
+                }
+                LanguageDetector.LANG_HINGLISH -> if (vitals.storageVerified) {
+                    "Abhi internal storage mein ${RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes)} free hai (total ${RealDeviceDiagnostics.formatBytes(vitals.storageTotalBytes)}, ${vitals.storageUsedPercent}% used)."
+                } else {
+                    "Storage reading abhi collect nahi ho paayi."
+                }
+                else -> if (vitals.storageVerified) {
+                    "You have ${RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes)} free out of ${RealDeviceDiagnostics.formatBytes(vitals.storageTotalBytes)} (${vitals.storageUsedPercent}% used)."
+                } else {
+                    "Storage telemetry is currently unavailable."
+                }
+            }
+        }
+
+        if (TelemetryMetricType.RAM in metrics) {
+            lines += when (language) {
+                LanguageDetector.LANG_HINDI -> if (vitals.ramVerified) {
+                    "अभी ${RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes)} रैम खाली है (कुल ${RealDeviceDiagnostics.formatBytes(vitals.ramTotalBytes)}, ${vitals.ramUsedPercent}% उपयोग)।"
+                } else {
+                    "रैम की जानकारी अभी एकत्र नहीं हो सकी।"
+                }
+                LanguageDetector.LANG_HINGLISH -> if (vitals.ramVerified) {
+                    "Abhi ${RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes)} RAM free hai (total ${RealDeviceDiagnostics.formatBytes(vitals.ramTotalBytes)}, ${vitals.ramUsedPercent}% used)."
+                } else {
+                    "RAM reading abhi collect nahi ho paayi."
+                }
+                else -> if (vitals.ramVerified) {
+                    "Free RAM is currently ${RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes)} out of ${RealDeviceDiagnostics.formatBytes(vitals.ramTotalBytes)} (${vitals.ramUsedPercent}% used)."
+                } else {
+                    "RAM telemetry is currently unavailable."
+                }
+            }
+        }
+
+        if (TelemetryMetricType.TEMPERATURE in metrics) {
+            lines += when (language) {
+                LanguageDetector.LANG_HINDI -> if (vitals.temperatureVerified) {
+                    "फोन का तापमान अभी ${vitals.batteryTempC}°C है (${translateThermalHi(vitals.thermalStatus)})।"
+                } else {
+                    "तापमान सेंसर रीडिंग अभी उपलब्ध नहीं है।"
+                }
+                LanguageDetector.LANG_HINGLISH -> if (vitals.temperatureVerified) {
+                    "Abhi phone ka temperature ${vitals.batteryTempC}°C hai (${vitals.thermalStatus})."
+                } else {
+                    "Temperature sensor reading abhi available nahi hai."
+                }
+                else -> if (vitals.temperatureVerified) {
+                    "Device temperature is currently ${vitals.batteryTempC}°C (${vitals.thermalStatus})."
+                } else {
+                    "Temperature sensor reading is currently unavailable."
+                }
+            }
+        }
+
+        if (TelemetryMetricType.NETWORK in metrics) {
+            lines += when (language) {
+                LanguageDetector.LANG_HINDI -> if (vitals.networkVerified) {
+                    "नेटवर्क स्थिति: ${translateNetworkHi(vitals.networkType)} (${if (vitals.isInternetAvailable) "इंटरनेट सक्रिय" else "ऑफ़लाइन"})।"
+                } else {
+                    "नेटवर्क स्थिति अभी सत्यापित नहीं हो सकी।"
+                }
+                LanguageDetector.LANG_HINGLISH -> if (vitals.networkVerified) {
+                    "Network status: ${vitals.networkType} (${if (vitals.isInternetAvailable) "Internet connected" else "Offline"})."
+                } else {
+                    "Network status abhi read nahi ho paya."
+                }
+                else -> if (vitals.networkVerified) {
+                    "Network status: ${vitals.networkType} (${if (vitals.isInternetAvailable) "Internet connected" else "Offline"})."
+                } else {
+                    "Network telemetry is currently unavailable."
+                }
+            }
+        }
+
+        if (TelemetryMetricType.OVERALL_VITALS in metrics || lines.isEmpty()) {
+            return when (language) {
+                LanguageDetector.LANG_HINDI ->
+                    "स्वास्थ्य स्कोर ${vitals.healthScore}/100 • बैटरी ${if (vitals.batteryVerified) "${vitals.batteryLevel}%" else "उपलब्ध नहीं"} • खाली रैम ${if (vitals.ramVerified) RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes) else "उपलब्ध नहीं"} • खाली स्टोरेज ${if (vitals.storageVerified) RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes) else "उपलब्ध नहीं"}।"
+                LanguageDetector.LANG_HINGLISH ->
+                    "Health Score ${vitals.healthScore}/100 • Battery ${if (vitals.batteryVerified) "${vitals.batteryLevel}%" else "N/A"} • Free RAM ${if (vitals.ramVerified) RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes) else "N/A"} • Free Storage ${if (vitals.storageVerified) RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes) else "N/A"}."
+                else ->
+                    "Health Score ${vitals.healthScore}/100 • Battery ${if (vitals.batteryVerified) "${vitals.batteryLevel}%" else "N/A"} • Free RAM ${if (vitals.ramVerified) RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes) else "N/A"} • Free Storage ${if (vitals.storageVerified) RealDeviceDiagnostics.formatBytes(vitals.storageFreeBytes) else "N/A"}."
+            }
+        }
+
+        return lines.joinToString("\n")
+    }
+
+    /**
+     * Returns only the telemetry lines relevant to the diagnosed category instead of dumping every hardware subsystem.
+     */
+    fun buildRelevantTelemetryEvidence(
+        vitals: DeviceVitals,
+        oemProfile: OemCompatibilityProfile,
+        categoryNumber: Int?,
+        language: String
+    ): List<String> {
+        val all = buildVerifiedTelemetryEvidence(vitals, oemProfile, language)
+        if (categoryNumber == null) return all.take(2)
+        val filtered = when (categoryNumber) {
+            5 -> all.filter { it.contains("Battery", true) || it.contains("बैटरी") || it.contains("Temp", true) || it.contains("तापमान") }
+            6 -> all.filter { it.contains("Storage", true) || it.contains("स्टोरेज") }
+            7, 12, 20, 26 -> all.filter { it.contains("Network", true) || it.contains("नेटवर्क") }
+            27 -> all.filter { it.contains("Temp", true) || it.contains("Thermal", true) || it.contains("तापमान") || it.contains("Battery", true) || it.contains("बैटरी") }
+            1, 2, 4, 11 -> all.filter { it.contains("RAM", true) || it.contains("रैम") || it.contains("Storage", true) || it.contains("स्टोरेज") }
+            else -> all.take(1)
+        }
+        return filtered.ifEmpty { all.take(1) }
     }
 
     fun buildUnverifiedAssumptions(
@@ -584,6 +735,157 @@ object LocalizedDiagnosticFormatter {
             VerificationOutcome.NO_MEASURABLE_CHANGE -> "कोई बदलाव नहीं दिखा"
             VerificationOutcome.EXECUTION_FAILED -> "निष्पादन विफल"
         }
+    }
+
+    fun localizeBatteryStatus(status: String, language: String): String =
+        if (language == LanguageDetector.LANG_HINDI) translateBatteryStatusHi(status) else status
+
+    fun localizeBatteryHealth(health: String, language: String): String =
+        if (language == LanguageDetector.LANG_HINDI) translateBatteryHealthHi(health) else health
+
+    fun localizeThermalStatus(thermal: String, language: String): String =
+        if (language == LanguageDetector.LANG_HINDI) translateThermalHi(thermal) else thermal
+
+    fun localizeNetworkType(net: String, language: String): String =
+        if (language == LanguageDetector.LANG_HINDI) translateNetworkHi(net) else net
+
+    fun localizeSeverityCode(severity: String, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return severity
+        return when (severity.uppercase(Locale.US)) {
+            "P0" -> "P0 (अत्यावश्यक)"
+            "P1" -> "P1 (उच्च)"
+            "P2" -> "P2 (मध्यम)"
+            "P3" -> "P3 (सामान्य)"
+            "P4" -> "P4 (सूचनात्मक)"
+            else -> severity
+        }
+    }
+
+    fun localizeRiskTierCode(riskTier: String, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return riskTier
+        return when (riskTier.uppercase(Locale.US)) {
+            "R0" -> "R0 (केवल जाँच)"
+            "R1" -> "R1 (सुरक्षित)"
+            "R2" -> "R2 (मध्यम)"
+            "R3" -> "R3 (बैकअप आवश्यक)"
+            "R4" -> "R4 (सेवा केंद्र)"
+            else -> riskTier
+        }
+    }
+
+    fun localizeVerificationStatus(rawStatus: String, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return rawStatus
+        return when (rawStatus.trim().lowercase(Locale.US)) {
+            "verified fixed" -> "सत्यापित ठीक"
+            "verified improved" -> "सुधार सत्यापित"
+            "verified executed" -> "सफलतापूर्वक चलाया गया"
+            "needs user confirmation" -> "उपयोगकर्ता पुष्टि आवश्यक"
+            "no measurable change" -> "कोई मापने योग्य बदलाव नहीं"
+            "execution failed" -> "निष्पादन विफल"
+            "unresolved" -> "अनिश्चित / शेष"
+            "doc_referenced" -> "दस्तावेज़ सत्यापित"
+            "lab_verified" -> "लैब सत्यापित"
+            "verified" -> "सत्यापित"
+            else -> rawStatus
+        }
+    }
+
+    fun localizeHistoryCategory(rawCategory: String, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return rawCategory
+        return when (rawCategory.trim().uppercase(Locale.US)) {
+            "AUTONOMOUS REPAIR" -> "स्वचालित मरम्मत"
+            "AUTO-FIX" -> "स्मार्ट ऑटो-फ़िक्स"
+            "STORAGE HYGIENE" -> "स्टोरेज सफ़ाई"
+            "BATTERY_SAVER", "POWER" -> "बैटरी व पावर"
+            "STORAGE_SETTINGS", "STORAGE_CLEANER" -> "स्टोरेज सेटिंग्स"
+            "WIFI_SETTINGS" -> "वाई-फाई सेटिंग्स"
+            "AUDIO_TEST", "SOUND_SETTINGS" -> "ऑडियो व ध्वनि"
+            else -> rawCategory.replace('_', ' ').lowercase(Locale.US)
+                .replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    fun localizeStorageBreakdown(breakdown: AppStorageBreakdown, language: String): String {
+        val cacheTotal = RealDeviceDiagnostics.formatBytes(breakdown.cacheBytes + breakdown.codeCacheBytes + breakdown.externalCacheBytes)
+        val staleUpdates = RealDeviceDiagnostics.formatBytes(breakdown.updatesBytes)
+        val reclaimable = RealDeviceDiagnostics.formatBytes(breakdown.reclaimableBytes)
+        return if (language == LanguageDetector.LANG_HINDI) {
+            "ऐप कैश=$cacheTotal, पुराने अपडेट=$staleUpdates, अस्थायी फ़ाइलें=${breakdown.tempFilesCount}, खराब थंबनेल=${breakdown.corruptThumbnailCount}, डुप्लिकेट=${breakdown.duplicateExportsCount}, मुक्त योग्य=$reclaimable"
+        } else {
+            breakdown.formatSummaryLine()
+        }
+    }
+
+    fun localizeWorkState(stateName: String, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return stateName
+        return when (stateName.uppercase(Locale.US)) {
+            "ENQUEUED" -> "शेड्यूल किया गया"
+            "RUNNING" -> "चल रहा है"
+            "SUCCEEDED" -> "पूर्ण"
+            "FAILED" -> "विफल"
+            "CANCELLED" -> "रद्द"
+            "NOT_SCHEDULED" -> "शेड्यूल नहीं"
+            else -> stateName
+        }
+    }
+
+    fun localizeScannerVerdict(verdict: ScanVerdict, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) return verdict.label
+        return when (verdict) {
+            ScanVerdict.VERIFIED_CLEAN -> "सत्यापित सुरक्षित"
+            ScanVerdict.SUSPICIOUS_UNKNOWN -> "संदिग्ध / अपुष्ट फ़ाइल"
+            ScanVerdict.DANGEROUS_DISGUISED -> "खतरनाक / नकली फ़ाइल प्रकार"
+            ScanVerdict.MALWARE_HASH_MATCH -> "मैलवेयर खतरा मिलान"
+            ScanVerdict.INVALID_APK_SIGNER -> "अमान्य / बदला हुआ APK हस्ताक्षर"
+        }
+    }
+
+    fun localizeUrlSafetySummary(report: UrlSafetyReport, language: String): String {
+        if (language != LanguageDetector.LANG_HINDI) {
+            return if (report.isSuspicious) {
+                "Host=${report.normalizedHost} • WARNING: ${report.reasons.joinToString("; ")}"
+            } else {
+                "Normalized host verified safe format: ${report.normalizedHost}"
+            }
+        }
+        val localizedReasons = report.reasons.map { r ->
+            when {
+                r.contains("HTTP", ignoreCase = true) -> "असुरक्षित बिना-एन्क्रिप्टेड HTTP लिंक (केवल HTTPS उपयोग करें)"
+                r.contains("Punycode", ignoreCase = true) || r.contains("IDN", ignoreCase = true) ->
+                    "नकली समान दिखने वाला Punycode/IDN डोमेन मिला (${report.normalizedHost})"
+                r.contains("Unicode", ignoreCase = true) -> "डोमेन नाम में गैर-ASCII संदिग्ध अक्षर मिले"
+                r.contains("userinfo", ignoreCase = true) || r.contains("'@' ", ignoreCase = true) ->
+                    "लिंक में छिपा हुआ '@' रीडायरेक्ट पैटर्न मिला"
+                else -> r
+            }
+        }
+        return if (report.isSuspicious) {
+            "डोमेन=${report.normalizedHost} • चेतावनी: ${localizedReasons.joinToString("; ")}"
+        } else {
+            "डोमेन नाम प्रारूप सत्यापित: ${report.normalizedHost}"
+        }
+    }
+
+    fun localizeHindiIssueTitle(issue: KnowledgeIssueRecord): String {
+        val catHi = localizeCategoryName(issue.categoryNumber, issue.categoryName, LanguageDetector.LANG_HINDI)
+        val q = issue.canonicalProblemName.lowercase(Locale.US)
+        val detail = when {
+            q.contains("boot") || q.contains("restart") -> "अचानक रीस्टार्ट या बूट लूप समस्या"
+            q.contains("hang") || q.contains("freeze") || q.contains("slow") || q.contains("lag") -> "फोन धीमा चलना या स्क्रीन अटकना"
+            q.contains("battery") || q.contains("drain") || q.contains("charg") -> "बैटरी तेजी से खत्म होना या चार्जिंग दोष"
+            q.contains("heat") || q.contains("thermal") || q.contains("overheat") -> "अधिक गर्म होना व थर्मल धीमापन"
+            q.contains("wi-fi") || q.contains("wifi") || q.contains("internet") || q.contains("dns") -> "वाई-फाई जुड़ाव या इंटरनेट बाधित"
+            q.contains("storage") || q.contains("space") || q.contains("cache") -> "स्टोरेज भरना या अस्थायी कैश समस्या"
+            q.contains("audio") || q.contains("speaker") || q.contains("mic") || q.contains("sound") -> "स्पीकर, माइक या आवाज़ की समस्या"
+            q.contains("bluetooth") -> "ब्लूटूथ पेयरिंग या कनेक्शन टूटना"
+            q.contains("touch") || q.contains("screen") || q.contains("display") || q.contains("brightness") -> "टचस्क्रीन या डिस्प्ले प्रतिक्रिया दोष"
+            q.contains("camera") -> "कैमरा ऐप त्रुटि या फ़ोटो धुंधली आना"
+            q.contains("notification") -> "नोटिफ़िकेशन देर से या न आना"
+            q.contains("update") || q.contains("ota") -> "सिस्टम अपडेट डाउनलोड या इंस्टॉल त्रुटि"
+            q.contains("malware") || q.contains("adware") || q.contains("popup") || q.contains("phishing") -> "संदिग्ध विज्ञापन, मैलवेयर या सुरक्षा चेतावनी"
+            else -> catHi
+        }
+        return "${issue.problemId}: $detail"
     }
 
     private fun translateBatteryStatusHi(status: String): String = when (status.lowercase()) {

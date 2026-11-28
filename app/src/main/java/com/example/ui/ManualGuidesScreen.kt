@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ai.LanguageDetector
+import com.example.data.ai.LocalizedDiagnosticFormatter
 import com.example.data.compatibility.DeviceCompatibilityEngine
 import com.example.data.knowledge.KnowledgeCoverageAuditor
 import com.example.data.knowledge.KnowledgeIssueRecord
@@ -130,7 +132,7 @@ fun ManualGuidesScreen(
         }
     }
 
-    val filteredIssues by remember(searchQuery, selectedCategoryNumber, allIssues) {
+    val filteredIssues by remember(searchQuery, selectedCategoryNumber, allIssues, currentLanguage) {
         derivedStateOf {
             val catFiltered = if (selectedCategoryNumber == null) {
                 allIssues
@@ -142,9 +144,13 @@ fun ManualGuidesScreen(
             } else {
                 val q = searchQuery.trim()
                 catFiltered.filter { issue ->
+                    val localizedTitle = if (isHindi) LocalizedDiagnosticFormatter.localizeHindiIssueTitle(issue) else issue.canonicalProblemName
+                    val localizedCat = LocalizedDiagnosticFormatter.localizeCategoryName(issue.categoryNumber, issue.categoryName, currentLanguage)
                     issue.problemId.contains(q, ignoreCase = true) ||
                         issue.canonicalProblemName.contains(q, ignoreCase = true) ||
+                        localizedTitle.contains(q, ignoreCase = true) ||
                         issue.categoryName.contains(q, ignoreCase = true) ||
+                        localizedCat.contains(q, ignoreCase = true) ||
                         issue.possibleCauses.any { it.contains(q, ignoreCase = true) } ||
                         issue.solutions.any { it.contains(q, ignoreCase = true) }
                 }
@@ -176,7 +182,8 @@ fun ManualGuidesScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
-                                letterSpacing = 0.5.sp
+                                letterSpacing = 0.5.sp,
+                                modifier = Modifier.testTag("guides_header_title")
                             )
                             Text(
                                 text = strings.guidesCountLabel(allCategories.size, allIssues.size),
@@ -277,13 +284,17 @@ fun ManualGuidesScreen(
                                     color = CyberTeal,
                                     fontFamily = FontFamily.Monospace
                                 )
+                                val breakdownStr = audit.verificationStatusBreakdown.entries.joinToString { entry ->
+                                    val localizedKey = LocalizedDiagnosticFormatter.localizeVerificationStatus(entry.key, currentLanguage)
+                                    "$localizedKey=${entry.value}"
+                                }
                                 Text(
                                     text = if (isHindi) {
                                         "• श्रेणियां: ${audit.totalCategories}/29 | अद्वितीय समस्या आईडी: ${audit.uniqueProblemIds}/466\n" +
-                                            "• सत्यापन स्थिति: ${audit.verificationStatusBreakdown.entries.joinToString { "${it.key}=${it.value}" }}"
+                                            "• सत्यापन स्थिति: $breakdownStr"
                                     } else {
                                         "• Categories: ${audit.totalCategories}/29 | Unique Issue IDs: ${audit.uniqueProblemIds}/466\n" +
-                                            "• Verification Statuses: ${audit.verificationStatusBreakdown.entries.joinToString { "${it.key}=${it.value}" }}"
+                                            "• Verification Statuses: $breakdownStr"
                                     },
                                     fontSize = 10.sp,
                                     color = CyberTextPrimary,
@@ -391,6 +402,11 @@ fun ManualGuidesScreen(
                         )
                     )
                     allCategories.forEach { cat ->
+                        val chipCatName = LocalizedDiagnosticFormatter.localizeCategoryName(
+                            categoryNumber = cat.categoryNumber,
+                            rawEnglish = cat.categoryName.substringBefore(" Problems"),
+                            language = currentLanguage
+                        )
                         FilterChip(
                             selected = selectedCategoryNumber == cat.categoryNumber,
                             onClick = {
@@ -398,7 +414,7 @@ fun ManualGuidesScreen(
                             },
                             label = {
                                 Text(
-                                    "${cat.categoryNumber}. ${cat.categoryName.substringBefore(" Problems")}",
+                                    "${cat.categoryNumber}. $chipCatName",
                                     fontSize = 11.sp
                                 )
                             },
@@ -437,10 +453,15 @@ fun KnowledgeIssueCard(
     oemProfile: OemCompatibilityProfile,
     strings: LocalizedStrings = AppStrings.English
 ) {
+    val isHindi = strings.languageCode.equals(LanguageDetector.LANG_HINDI, ignoreCase = true)
     var isExpanded by remember(issue.problemId) { mutableStateOf(false) }
     val pathResolution = remember(issue.oemSettingsKey, oemProfile) {
         DeviceCompatibilityEngine.resolveSettingsPath(issue.oemSettingsKey, oemProfile)
     }
+    val displayTitle = if (isHindi) LocalizedDiagnosticFormatter.localizeHindiIssueTitle(issue) else issue.canonicalProblemName
+    val displayCat = LocalizedDiagnosticFormatter.localizeCategoryName(issue.categoryNumber, issue.categoryName, strings.languageCode)
+    val severityBadge = LocalizedDiagnosticFormatter.localizeSeverityCode(issue.severity, strings.languageCode)
+    val riskBadge = LocalizedDiagnosticFormatter.localizeRiskTierCode(issue.riskTier, strings.languageCode)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -482,7 +503,7 @@ fun KnowledgeIssueCard(
                         border = androidx.compose.foundation.BorderStroke(1.dp, CyberCardBorder)
                     ) {
                         Text(
-                            text = "${issue.severity}/${issue.riskTier}",
+                            text = "$severityBadge/$riskBadge",
                             color = CyberTeal,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 9.5.sp,
@@ -502,19 +523,29 @@ fun KnowledgeIssueCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = issue.canonicalProblemName,
+                text = displayTitle,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = CyberTextPrimary
             )
 
             Text(
-                text = "${issue.categoryNumber}. ${issue.categoryName}",
+                text = "${issue.categoryNumber}. $displayCat",
                 fontSize = 10.sp,
                 color = CyberTextSecondary
             )
 
             AnimatedVisibility(visible = isExpanded) {
+                val questions = if (isHindi) LocalizedDiagnosticFormatter.localizeHindiQuestions(issue) else issue.diagnosticQuestions
+                val causes = if (isHindi) LocalizedDiagnosticFormatter.localizeHindiPossibleCauses(issue) else issue.possibleCauses
+                val steps = if (isHindi) LocalizedDiagnosticFormatter.buildHindiFallbackSteps(issue, pathResolution.resolvedPath) else issue.solutions
+                val verifyText = if (isHindi) {
+                    "मरम्मत के बाद लाइव टेलीमेट्री (बैटरी, रैम, तापमान व नेटवर्क पिंग) दोबारा जांचें और पुष्टि करें कि समस्या हल हुई या नहीं।"
+                } else {
+                    issue.verification.joinToString(" ")
+                }
+                val escalationItems = if (isHindi) LocalizedDiagnosticFormatter.localizeHindiHardwareIndicators(issue) else issue.escalation
+
                 Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     HorizontalDivider(color = CyberCardBorder)
 
@@ -526,20 +557,20 @@ fun KnowledgeIssueCard(
                         fontFamily = FontFamily.Monospace
                     )
 
-                    if (issue.diagnosticQuestions.isNotEmpty()) {
+                    if (questions.isNotEmpty()) {
                         PlaybookSectionTitle(strings.guidesClarifyingQuestions, CyberTeal)
-                        issue.diagnosticQuestions.forEach { q ->
+                        questions.forEach { q ->
                             Text(text = "? $q", fontSize = 10.5.sp, color = CyberTextPrimary)
                         }
                     }
 
                     PlaybookSectionTitle(strings.guidesPossibleCauses, CyberAmber)
-                    issue.possibleCauses.forEach { cause ->
+                    causes.forEach { cause ->
                         Text(text = "• $cause", fontSize = 10.5.sp, color = CyberTextSecondary)
                     }
 
                     PlaybookSectionTitle(strings.guidesSafeWorkflow, CyberCyan)
-                    issue.solutions.forEachIndexed { index, step ->
+                    steps.forEachIndexed { index, step ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -575,7 +606,7 @@ fun KnowledgeIssueCard(
 
                     PlaybookSectionTitle(strings.guidesVerification, CyberGreen)
                     Text(
-                        text = issue.verification.joinToString(" "),
+                        text = verifyText,
                         fontSize = 10.5.sp,
                         color = CyberTextPrimary
                     )
@@ -592,7 +623,7 @@ fun KnowledgeIssueCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = issue.escalation.joinToString(" "),
+                            text = escalationItems.joinToString(" "),
                             fontSize = 10.5.sp,
                             color = CyberTextSecondary
                         )

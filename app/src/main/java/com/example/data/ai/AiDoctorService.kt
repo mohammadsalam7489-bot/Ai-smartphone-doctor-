@@ -70,9 +70,9 @@ class AiDoctorService(
          * Retired models (1.5-flash, 2.0-flash, 2.5-flash) are excluded.
          */
         val SUPPORTED_GEMINI_MODELS = listOf(
+            "gemini-3.8-flash",
             "gemini-3.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-3.8-flash"
+            "gemini-3-flash-preview"
         )
     }
 
@@ -169,6 +169,28 @@ class AiDoctorService(
             )
         }
 
+        // 3. Handle single-metric telemetry questions directly & accurately (never dump whole phone condition)
+        if (intent == ConversationIntent.DEVICE_STATUS_QUERY) {
+            return@withContext DoctorResponse(
+                replyText = LocalizedDiagnosticFormatter.buildExactRequestedTelemetryReply(
+                    query = userProblem,
+                    vitals = vitals,
+                    language = effectiveLanguage
+                ),
+                actions = emptyList(),
+                repairPlan = null,
+                autonomousBundle = null,
+                aiStatus = AiServiceStatus.ONLINE_GEMINI,
+                aiStatusDetail = "Verified Live Telemetry",
+                responseLanguage = effectiveLanguage,
+                intentHandled = ConversationIntent.DEVICE_STATUS_QUERY
+            )
+        }
+
+        val isStage1Clarify = intent == ConversationIntent.PROBLEM_REPORT &&
+            screenshot == null &&
+            !ConversationContextManager.isDirectExecutionRequest(userProblem)
+
         val vitalsSummary = runCatching {
             RealDeviceDiagnostics.formatVitalsSummary(vitals, effectiveLanguage)
         }.getOrDefault("Device: $deviceLabel, Android ${vitals.androidVersion}")
@@ -183,8 +205,10 @@ class AiDoctorService(
             )
         }.getOrElse { DeviceCompatibilityEngine.getProfile() }
 
-        // For follow-up / clarify turns, anchor RAG lookup to active troubleshooting symptom when available
+        // For follow-up / clarify / Stage-2 confirmation turns, anchor RAG lookup to active troubleshooting symptom
         val effectiveRagQuery = when {
+            intent == ConversationIntent.PROBLEM_CONFIRMATION && !sessionContext.lastSymptomQuery.isNullOrBlank() ->
+                "${sessionContext.lastSymptomQuery} $userProblem".trim()
             (intent == ConversationIntent.FOLLOW_UP_NOT_FIXED || intent == ConversationIntent.CLARIFY_EXPLANATION) &&
                 !sessionContext.lastSymptomQuery.isNullOrBlank() -> sessionContext.lastSymptomQuery
             (intent == ConversationIntent.FOLLOW_UP_NOT_FIXED || intent == ConversationIntent.CLARIFY_EXPLANATION) &&
@@ -244,7 +268,8 @@ class AiDoctorService(
             effectiveLanguage = effectiveLanguage,
             hasScreenshot = screenshot != null,
             intent = intent,
-            sessionContext = sessionContext
+            sessionContext = sessionContext,
+            isStage1Clarify = isStage1Clarify
         )
 
         try {
@@ -280,7 +305,8 @@ class AiDoctorService(
                 context = context,
                 userProblem = effectiveRagQuery,
                 sessionContext = sessionContext,
-                intent = intent
+                intent = intent,
+                isStage1Clarify = isStage1Clarify
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Cloud AI request timed out after 55s", e)
@@ -337,49 +363,15 @@ class AiDoctorService(
         effectiveLanguage: String,
         proxyBase: String
     ): DoctorResponse {
-        val langRule = when (effectiveLanguage) {
-            LanguageDetector.LANG_HINDI -> "Reply warmly in 100% pure Devanagari Hindi (शुद्ध देवनागरी हिंदी). No English sentences or Hinglish."
-            LanguageDetector.LANG_HINGLISH -> "Reply warmly in natural conversational Hinglish (Roman Hindi-English). Do NOT switch to formal English or Devanagari."
-            else -> "Reply warmly in natural, polite English with zero Hindi mixing."
-        }
-        val historyBlock = if (conversationHistory.isNotEmpty()) {
-            "RECENT CHAT:\n" + conversationHistory.takeLast(4).joinToString("\n") { (r, m) -> "$r: $m" } + "\n\n"
-        } else ""
-        val chatPrompt = """
-You are AI Smartphone Assistant (a helpful, polite, human-like Android assistant on $deviceLabel, Health Score ${vitals.healthScore}/100), created and owned by Mohammad Slam (a BCA student).
-$langRule
-The user sent casual conversation / greeting / thanks (NOT a repair form request).
-Respond naturally in 1-3 friendly sentences like a helpful human technician chatting politely. Do not dump diagnostic checklists or fake repair cards. Never claim Google created this app.
-$historyBlock
-USER: $userMessage
-        """.trimIndent()
-
-        if (proxyBase.isBlank()) {
-            val (cloudText, modelName) = runCatching {
-                withTimeout(15_000L) { callFirebaseConversational(chatPrompt) }
-            }.getOrDefault(null to SUPPORTED_GEMINI_MODELS.first())
-
-            if (!cloudText.isNullOrBlank()) {
-                return DoctorResponse(
-                    replyText = cloudText,
-                    actions = emptyList(),
-                    repairPlan = null,
-                    autonomousBundle = null,
-                    aiStatus = AiServiceStatus.ONLINE_GEMINI,
-                    aiStatusDetail = "Cloud AI ($modelName) • Conversational Mode",
-                    responseLanguage = effectiveLanguage,
-                    intentHandled = ConversationIntent.SMALL_TALK
-                )
-            }
-        }
-
+        // Strict problem-focused rule: no small-talk chit-chat, no repeated greetings,
+        // redirect straight to asking only for the smartphone problem.
         return DoctorResponse(
             replyText = ConversationContextManager.buildSmallTalkFallback(userMessage, effectiveLanguage, deviceLabel),
             actions = emptyList(),
             repairPlan = null,
             autonomousBundle = null,
             aiStatus = AiServiceStatus.ONLINE_GEMINI,
-            aiStatusDetail = "Assistant Ready • Conversational Mode ($deviceLabel)",
+            aiStatusDetail = "Diagnostic Mode Ready ($deviceLabel)",
             responseLanguage = effectiveLanguage,
             intentHandled = ConversationIntent.SMALL_TALK
         )
@@ -499,7 +491,8 @@ USER: $userMessage
         effectiveLanguage: String,
         hasScreenshot: Boolean,
         intent: ConversationIntent = ConversationIntent.PROBLEM_REPORT,
-        sessionContext: TroubleshootingSessionContext = TroubleshootingSessionContext()
+        sessionContext: TroubleshootingSessionContext = TroubleshootingSessionContext(),
+        isStage1Clarify: Boolean = false
     ): String {
         val languageDirective = when (effectiveLanguage) {
             LanguageDetector.LANG_HINDI -> """
@@ -518,7 +511,28 @@ USER: $userMessage
             """.trimIndent()
         }
 
+        val stageDirective = when {
+            isStage1Clarify -> """
+STAGE 1 — CLARIFY & CONFIRM FIRST (MANDATORY):
+- This is the user's initial problem report. Do NOT give solutions, causes, conditions, hardware dumps, or recommendedActionIds yet!
+- Set `recommendedActionIds` to an EMPTY array `[]`, and keep `replyText` short (3-4 lines max).
+- Acknowledge the user's exact symptom briefly in natural words (NEVER say "Namaste"), and ask 2-3 focused numbered clarifying questions to confirm the exact root cause first.
+- Do NOT recite unrelated device vitals (battery %, RAM, storage, temp, CPU) unless the user specifically asked for them.
+            """.trimIndent()
+            intent == ConversationIntent.PROBLEM_CONFIRMATION -> """
+STAGE 2 — CONFIRMED DIAGNOSIS & TARGETED SOLUTION:
+- Original symptom: "${sessionContext.lastSymptomQuery.orEmpty()}" -> User's confirmation reply: "$userProblem".
+- Now present a concise, crystal-clear root cause + 2-3 practical fix steps in `replyText`, and pick only the exact relevant `recommendedActionIds` from APPROVED ACTION CATALOG.
+- Do NOT dump unrelated telemetry stats (e.g., don't report battery % for a Wi-Fi problem or storage for a speaker problem).
+            """.trimIndent()
+            else -> ""
+        }
+
         val sessionMemoryBlock = buildString {
+            if (stageDirective.isNotBlank()) {
+                appendLine(stageDirective)
+                appendLine()
+            }
             if (sessionContext.hasActiveProblem || sessionContext.excludedActionIds.isNotEmpty()) {
                 appendLine("ACTIVE TROUBLESHOOTING CONTEXT:")
                 sessionContext.activeProblemTitle?.let { appendLine("- Active Problem: $it (${sessionContext.activeProblemId ?: "custom"})") }
@@ -531,10 +545,10 @@ USER: $userMessage
                 }
                 when (intent) {
                     ConversationIntent.FOLLOW_UP_NOT_FIXED -> {
-                        appendLine("- TURN INTENT: FOLLOW-UP (User tried earlier advice and it STILL DID NOT FIX the issue). Acknowledge kindly and empathetically (e.g. reassure them we will try an easier next method step by step), NEVER repeat failed/attempted steps, and pick the next simplest effective alternative or honest Android restriction escalation.")
+                        appendLine("- TURN INTENT: FOLLOW-UP (User tried earlier advice and it STILL DID NOT FIX the issue). Acknowledge kindly and empathetically, NEVER repeat failed/attempted steps, and pick the next simplest effective alternative or honest Android restriction escalation.")
                     }
                     ConversationIntent.CLARIFY_EXPLANATION -> {
-                        appendLine("- TURN INTENT: CLARIFY EXPLANATION (User did not understand the previous reply). Explain calmly and warmly in simple everyday words, 1 small step at a time, without technical jargon.")
+                        appendLine("- TURN INTENT: CLARIFY EXPLANATION (User did not understand the previous reply). Explain calmly in simple everyday words, 1 small step at a time, without technical jargon.")
                     }
                     else -> {}
                 }
@@ -550,16 +564,16 @@ USER: $userMessage
 
         return """
 You are AI Smartphone Assistant (created and owned by Mohammad Slam, a BCA student who built this app with zero investment to help people solve phone issues simply and honestly; Google only provides the Gemini AI model). Keep technical chats focused solely on diagnosing and fixing the phone issue without bringing up creator praise unless asked.
-CORE PHILOSOPHY: Speak naturally like a caring human technician. Diagnose first with verified telemetry. Separate automatic in-app checks from actions needing user permission/settings. Verify outcome last, and remember tried/failed steps.
+CORE PHILOSOPHY: Speak naturally like a caring human technician. Confirm the symptom with brief clarifying questions first before giving solutions or repair actions. Answer ONLY what the user asked — never dump unrelated phone specs or start replies with "Namaste".
 
 STRICT RULES:
-1. TELEMETRY HONESTY: NEVER invent sensor numbers, RAM values, battery levels, or overheating claims. Use ONLY readings marked [VERIFIED] in telemetry below. If a reading says [NOT COLLECTED] or Unavailable, explicitly list it under `unverifiedAssumptions`, NOT `confirmedEvidence`, and never pretend the fault is confirmed without evidence.
+1. TELEMETRY HONESTY & RELEVANCE: NEVER invent sensor numbers, RAM values, battery levels, or overheating claims. Use ONLY readings marked [VERIFIED] AND ONLY mention metrics directly relevant to the user's question.
 2. EVIDENCE VS CAUSES: Clearly distinguish confirmed telemetry evidence (`confirmedEvidence`) from suspected root causes (`possibleCauses`).
-3. CLARIFY WHEN VAGUE: If the user's complaint is broad or marked AMBIGUOUS COMPLAINT NOTICE (and no active problem context exists), set `confidenceLevel` to "Low", `matchedProblemId` to "CLARIFY-REQUIRED", and ask focused `diagnosticQuestions` first.
-4. AUTONOMOUS EXECUTION OVER MANUAL LECTURES: Choose `recommendedActionIds` ONLY from APPROVED ACTION CATALOG below (and never repeat failed actions). Whenever an `AUTO IN-APP` executor handles a step, tell the user cleanly and include its ID so the Autonomous Repair Plan card runs it. For OS-sandboxed steps (3rd-party cache, force-stop, Wi-Fi/Data radio toggles), explain the Android restriction honestly and offer the easiest alternative.
+3. CLARIFY FIRST ON TURN 1: On initial problem reports, ask 2-3 clear clarifying questions first (`diagnosticQuestions` + `replyText`) and leave `recommendedActionIds` empty `[]` until the user confirms.
+4. AUTONOMOUS EXECUTION OVER MANUAL LECTURES: After confirmation, choose `recommendedActionIds` ONLY from APPROVED ACTION CATALOG below (and never repeat failed actions). For OS-sandboxed steps, explain the Android restriction honestly.
 5. LANGUAGE CONSISTENCY:
 $languageDirective
-6. SAFETY & HUMAN TONE: Never instruct silent third-party cache wipes or claim a problem is repaired when only instructions or Settings links were provided. Never cite internal KB codes (like AND-05-001) or severity tags (P2/R1) inside `replyText`.
+6. SAFETY & HUMAN TONE: Never say "Namaste". Never claim a problem is repaired when only instructions or Settings links were provided. Never cite internal KB codes (like AND-05-001) or severity tags (P2/R1) inside `replyText`.
 
 ${sessionMemoryBlock}DEVICE & COMPATIBILITY PROFILE:
 $oemContext
@@ -601,7 +615,7 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
                     modelName = modelName,
                     generationConfig = config
                 )
-                val response = withTimeout(20_000L) {
+                val response = withTimeout(30_000L) {
                     if (screenshot != null) {
                         model.generateContent(
                             content {
@@ -736,7 +750,8 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
         context: Context? = null,
         userProblem: String = "",
         sessionContext: TroubleshootingSessionContext = TroubleshootingSessionContext(),
-        intent: ConversationIntent = ConversationIntent.PROBLEM_REPORT
+        intent: ConversationIntent = ConversationIntent.PROBLEM_REPORT,
+        isStage1Clarify: Boolean = false
     ): DoctorResponse {
         val cleanJson = stripMarkdownJsonFences(jsonString)
         val json = JSONObject(cleanJson)
@@ -744,9 +759,9 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
 
         val replyText = json.optString("replyText").ifBlank {
             when (effectiveLanguage) {
-                LanguageDetector.LANG_HINDI -> "${vitals.brand} ${vitals.model} के सत्यापित टेलीमेट्री के आधार पर निदान पूरा हो गया है।"
-                LanguageDetector.LANG_HINGLISH -> "${vitals.brand} ${vitals.model} ke verified telemetry ke hisab se diagnosis complete ho gaya hai."
-                else -> "Diagnostic analysis completed based on verified telemetry for ${vitals.brand} ${vitals.model}."
+                LanguageDetector.LANG_HINDI -> "${vitals.brand} ${vitals.model} के लिए जांच पूरी हो गई है।"
+                LanguageDetector.LANG_HINGLISH -> "${vitals.brand} ${vitals.model} ke liye check complete ho gaya hai."
+                else -> "Diagnostic analysis completed for ${vitals.brand} ${vitals.model}."
             }
         }
 
@@ -756,6 +771,56 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
 
         val issueRecord = KnowledgeRepository.findIssueById(matchedId) ?: topIssueMatch?.issue
         val legacyPlaybook = if (issueRecord == null) PlaybookRagRetriever.findById(matchedId) else null
+
+        val problemTitleFromJson = json.optString("problemTitle").trim()
+        val resolvedTitle = problemTitleFromJson.ifBlank {
+            when (effectiveLanguage) {
+                LanguageDetector.LANG_HINDI -> when {
+                    matchedId == "CLARIFY-REQUIRED" -> "स्पष्टीकरण आवश्यक"
+                    issueRecord != null -> LocalizedDiagnosticFormatter.buildHindiIssueSummaryTitle(issueRecord)
+                    else -> "एआई निदान योजना"
+                }
+                LanguageDetector.LANG_HINGLISH -> when {
+                    matchedId == "CLARIFY-REQUIRED" -> "Clarify Zaroori Hai"
+                    issueRecord != null -> issueRecord.canonicalProblemName
+                    else -> "AI Diagnostic Plan"
+                }
+                else -> issueRecord?.canonicalProblemName
+                    ?: legacyPlaybook?.problemTitle
+                    ?: if (matchedId == "CLARIFY-REQUIRED") "Clarification Needed Before Repair" else "AI Diagnostic Plan"
+            }
+        }
+
+        if (isStage1Clarify) {
+            val clarifyingQuestions = jsonArrayToList(json.optJSONArray("diagnosticQuestions")).ifEmpty {
+                when {
+                    effectiveLanguage == LanguageDetector.LANG_HINDI && issueRecord != null ->
+                        LocalizedDiagnosticFormatter.localizeHindiQuestions(issueRecord)
+                    issueRecord != null -> issueRecord.diagnosticQuestions
+                    else -> emptyList()
+                }
+            }.take(3)
+
+            val cleanClarifyText = if (replyText.contains("?") || clarifyingQuestions.isEmpty()) {
+                replyText
+            } else {
+                "$replyText\n\n" + clarifyingQuestions.mapIndexed { i, q -> "${i + 1}. $q" }.joinToString("\n")
+            }
+
+            return DoctorResponse(
+                replyText = cleanClarifyText,
+                actions = emptyList(),
+                repairPlan = null,
+                autonomousBundle = null,
+                aiStatus = AiServiceStatus.ONLINE_GEMINI,
+                aiStatusDetail = "Cloud AI ($modelUsed) • Confirming Symptoms",
+                responseLanguage = effectiveLanguage,
+                matchedProblemId = issueRecord?.problemId ?: matchedId,
+                matchedProblemTitle = resolvedTitle,
+                matchedCategory = issueRecord?.categoryName,
+                intentHandled = intent
+            )
+        }
 
         val actionIds = jsonArrayToList(json.optJSONArray("recommendedActionIds"))
         val rawValidated = actionIds
@@ -792,27 +857,13 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
             DeviceCompatibilityEngine.resolveSettingsPath(it.oemSettingsKey, oemProfile).resolvedPath
         }
 
-        val problemTitleFromJson = json.optString("problemTitle").trim()
-        val resolvedTitle = problemTitleFromJson.ifBlank {
-            when (effectiveLanguage) {
-                LanguageDetector.LANG_HINDI -> when {
-                    matchedId == "CLARIFY-REQUIRED" -> "निदान से पहले स्पष्टीकरण आवश्यक"
-                    issueRecord != null -> LocalizedDiagnosticFormatter.buildHindiIssueSummaryTitle(issueRecord)
-                    else -> "एआई निदान योजना"
-                }
-                LanguageDetector.LANG_HINGLISH -> when {
-                    matchedId == "CLARIFY-REQUIRED" -> "Sahi Diagnosis Ke Liye Clarify Zaroori Hai"
-                    issueRecord != null -> issueRecord.canonicalProblemName
-                    else -> "AI Diagnostic Plan"
-                }
-                else -> issueRecord?.canonicalProblemName
-                    ?: legacyPlaybook?.problemTitle
-                    ?: if (matchedId == "CLARIFY-REQUIRED") "Clarification Needed Before Repair" else "AI Diagnostic Plan"
-            }
-        }
-
         val verifiedEvidence = jsonArrayToList(json.optJSONArray("confirmedEvidence")).ifEmpty {
-            LocalizedDiagnosticFormatter.buildVerifiedTelemetryEvidence(vitals, oemProfile, effectiveLanguage)
+            LocalizedDiagnosticFormatter.buildRelevantTelemetryEvidence(
+                vitals = vitals,
+                oemProfile = oemProfile,
+                categoryNumber = issueRecord?.categoryNumber,
+                language = effectiveLanguage
+            )
         }
 
         val unverifiedAssumptions = jsonArrayToList(json.optJSONArray("unverifiedAssumptions")).ifEmpty {
@@ -966,7 +1017,26 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
             )
         }
 
+        if (intent == ConversationIntent.DEVICE_STATUS_QUERY) {
+            return DoctorResponse(
+                replyText = LocalizedDiagnosticFormatter.buildExactRequestedTelemetryReply(
+                    query = userProblem,
+                    vitals = vitals,
+                    language = effectiveLanguage
+                ),
+                actions = emptyList(),
+                repairPlan = null,
+                autonomousBundle = null,
+                aiStatus = AiServiceStatus.ONLINE_GEMINI,
+                aiStatusDetail = "Verified Live Telemetry",
+                responseLanguage = effectiveLanguage,
+                intentHandled = ConversationIntent.DEVICE_STATUS_QUERY
+            )
+        }
+
         val effectiveQuery = when {
+            intent == ConversationIntent.PROBLEM_CONFIRMATION && !sessionContext.lastSymptomQuery.isNullOrBlank() ->
+                "${sessionContext.lastSymptomQuery} $userProblem".trim()
             (intent == ConversationIntent.FOLLOW_UP_NOT_FIXED || intent == ConversationIntent.CLARIFY_EXPLANATION) &&
                 !sessionContext.lastSymptomQuery.isNullOrBlank() -> sessionContext.lastSymptomQuery
             (intent == ConversationIntent.FOLLOW_UP_NOT_FIXED || intent == ConversationIntent.CLARIFY_EXPLANATION) &&
@@ -989,112 +1059,34 @@ ${if (hasScreenshot) "(User attached a device screenshot — analyze visible err
             )
         }
 
-        val evidence = LocalizedDiagnosticFormatter.buildVerifiedTelemetryEvidence(vitals, oemProfile, effectiveLanguage)
-        val unverified = LocalizedDiagnosticFormatter.buildUnverifiedAssumptions(vitals, oemProfile, effectiveLanguage)
+        val isStage1Clarify = intent == ConversationIntent.PROBLEM_REPORT &&
+            !ConversationContextManager.isDirectExecutionRequest(userProblem)
 
-        if (outcome.isAmbiguous && outcome.matches.isEmpty()) {
-            val questions = when (effectiveLanguage) {
-                LanguageDetector.LANG_HINDI -> listOf(
-                    "आपके फोन के किस हिस्से में समस्या आ रही है — धीमा चलना/हैंंग होना, बैटरी/चार्जिंग, गर्म होना, वाई-फाई/इंटरनेट, ब्लूटूथ, स्क्रीन/टच, या कोई खास ऐप?",
-                    "क्या कोई सटीक त्रुटि संदेश दिख रहा है या यह समस्या किसी सिस्टम अपडेट के बाद शुरू हुई?",
-                    "क्या यह दिक्कत लगातार हो रही है या केवल चार्जिंग, कॉलिंग या गेमिंग के समय होती है?"
-                )
-                LanguageDetector.LANG_HINGLISH -> listOf(
-                    "Phone ke kis hisse mein problem aa rahi hai — hang/slow, battery/charging, heating, Wi-Fi/internet, Bluetooth, touch/display ya koi specific app?",
-                    "Kya koi exact error message dikh raha hai ya system update ke baad shuru hua?",
-                    "Kya yeh dikkat hamesha hoti hai ya sirf charging, calling ya gaming ke time?"
-                )
-                else -> outcome.clarifyingQuestions.ifEmpty {
-                    listOf("Which specific area or symptom is failing (battery/charging, lag/hang, heating, Wi-Fi/SIM, Bluetooth, touch/display, audio, or a specific app)?")
-                }
-            }
+        val topIssueMatch = outcome.matches.firstOrNull()
 
-            val clarifyReply = when (effectiveLanguage) {
-                LanguageDetector.LANG_HINDI -> """
-⚠️ **सूचना (क्लाउड एआई उपलब्ध नहीं — स्थानीय सत्यापित ज्ञानकोश मोड):**
-
-गलत निदान से बचने के लिए कृपया अपनी समस्या के बारे में थोड़ा और स्पष्ट विवरण दें, क्योंकि आपका संदेश अभी सामान्य है।
-
-**कृपया पहले इन त्वरित प्रश्नों के उत्तर दें:**
-${questions.mapIndexed { i, q -> "${i + 1}. $q" }.joinToString("\n")}
-
-तब तक आप नीचे दिए गए **स्वचालित सुरक्षित परीक्षण** चला सकते हैं (और ऊपर क्लाउड एआई से पुनः प्रयास कर सकते हैं)।
-                """.trimIndent()
-                LanguageDetector.LANG_HINGLISH -> """
-⚠️ **Notice (Cloud AI abhi unavailable hai — Local Verified KB Mode):**
-
-Galat diagnosis se bachne ke liye thoda aur detail batayein, kyunki abhi aapka message kaafi general hai ("$userProblem").
-
-**Pehle in quick sawalon ka jawab dein:**
-${questions.mapIndexed { i, q -> "${i + 1}. $q" }.joinToString("\n")}
-
-Tab tak aap neeche diye **Automatic In-App Checks** chala sakte hain ya Cloud AI ko **Retry** kar sakte hain.
-                """.trimIndent()
-                else -> """
-⚠️ **Notice (Cloud AI unavailable — Local Verified KB Mode):**
-
-To avoid an incorrect diagnosis, I need a bit more detail because your complaint ("$userProblem") is currently too broad.
-
-**Please answer these quick diagnostic questions first:**
-${questions.mapIndexed { i, q -> "${i + 1}. $q" }.joinToString("\n")}
-
-Meanwhile, you can run the read-only automatic checks below or tap Retry to reconnect to Cloud AI.
-                """.trimIndent()
-            }
-
-            val safeTriageActions = listOfNotNull(
-                SafeRepairRegistry.findAction("auto_audit_thermal_power"),
-                SafeRepairRegistry.findAction("auto_optimize_memory"),
-                SafeRepairRegistry.findAction("repair_settings_search")
-            )
-            return DoctorResponse(
-                replyText = clarifyReply,
-                actions = safeTriageActions,
-                repairPlan = RepairPlan(
-                    playbookId = "CLARIFY-REQUIRED",
-                    problemTitle = when (effectiveLanguage) {
-                        LanguageDetector.LANG_HINDI -> "निदान से पहले स्पष्टीकरण आवश्यक"
-                        LanguageDetector.LANG_HINGLISH -> "Diagnosis Se Pehle Clarify Zaroori Hai"
-                        else -> "Clarifying Triage Required Before Diagnosis"
-                    },
-                    confidenceLevel = "Low",
-                    confirmedEvidence = evidence,
-                    possibleCauses = when (effectiveLanguage) {
-                        LanguageDetector.LANG_HINDI -> listOf("लक्षण अभी अस्पष्ट हैं — सही मरम्मत चुनने के लिए स्पष्ट विवरण की प्रतीक्षा है।")
-                        LanguageDetector.LANG_HINGLISH -> listOf("Symptom abhi unclear hai — sahi repair workflow chunnay ke liye user detail zaroori hai.")
-                        else -> listOf("Symptom underspecified — waiting for user clarification before selecting repair workflow.")
-                    },
-                    diagnosticQuestions = questions,
-                    unverifiedAssumptions = unverified,
-                    hardwareFaultIndicators = when (effectiveLanguage) {
-                        LanguageDetector.LANG_HINDI -> listOf("यदि फोन में भौतिक क्षति, बैटरी फूलना या स्क्रीन टूटना दिखता है, तो तुरंत सर्विस केंद्र जाएं।")
-                        LanguageDetector.LANG_HINGLISH -> listOf("Agar physical damage, battery swelling ya toota screen ho toh turant service center dikhayein.")
-                        else -> listOf("If physical damage, swelling, burnt port, or dead display exists, stop and seek service.")
-                    },
-                    escalationInstructions = when (effectiveLanguage) {
-                        LanguageDetector.LANG_HINDI -> "प्रभावित सुविधा या सटीक त्रुटि संदेश बताएं ताकि सटीक सत्यापित समाधान मिल सके।"
-                        LanguageDetector.LANG_HINGLISH -> "Exact feature ya error message likhein taaki sahi verified KB workflow mil sake."
-                        else -> "Reply with the affected feature or exact error message to match the verified KB v2.0 record."
-                    },
-                    verificationMethod = when (effectiveLanguage) {
-                        LanguageDetector.LANG_HINDI -> "उपयोगकर्ता के स्पष्ट उत्तर की प्रतीक्षा है।"
-                        LanguageDetector.LANG_HINGLISH -> "User ke exact symptom detail ka wait kiya ja raha hai."
-                        else -> "Awaiting user symptom clarification."
-                    },
-                    coverageTierLabel = "${oemProfile.coverageTier.code} (${oemProfile.oemName})"
-                ),
-                aiStatus = status,
-                aiStatusDetail = statusDetail,
-                responseLanguage = effectiveLanguage,
-                matchedProblemId = "CLARIFY-REQUIRED",
-                matchedProblemTitle = "Clarification Needed",
-                intentHandled = intent
+        // STAGE 1: Initial problem report -> Ask focused clarifying questions FIRST (no solution wall, no vitals dump, no auto-fix options)
+        if (isStage1Clarify || (outcome.isAmbiguous && topIssueMatch == null)) {
+            return buildStage1ClarifyResponse(
+                userProblem = userProblem,
+                topIssueMatch = topIssueMatch,
+                clarifyingQuestionsOverride = clarifyingQuestionsOverride.orEmpty().ifEmpty { outcome.clarifyingQuestions },
+                effectiveLanguage = effectiveLanguage,
+                status = status,
+                statusDetail = statusDetail,
+                intent = intent
             )
         }
 
-        val topIssueMatch = outcome.matches.firstOrNull()
+        val unverified = LocalizedDiagnosticFormatter.buildUnverifiedAssumptions(vitals, oemProfile, effectiveLanguage)
+
         if (topIssueMatch != null) {
             val issue = topIssueMatch.issue
+            val evidence = LocalizedDiagnosticFormatter.buildRelevantTelemetryEvidence(
+                vitals = vitals,
+                oemProfile = oemProfile,
+                categoryNumber = issue.categoryNumber,
+                language = effectiveLanguage
+            )
             val baseActions = topIssueMatch.allowedActions.ifEmpty {
                 issue.automaticActionIds.mapNotNull { SafeRepairRegistry.findAction(it) }.distinctBy { it.id }
             }
@@ -1117,7 +1109,6 @@ Meanwhile, you can run the read-only automatic checks below or tap Retry to reco
                 baseActions
             }
 
-            val telemetryLine = buildConciseVerifiedLine(vitals, effectiveLanguage)
             val allSolutionsHi = LocalizedDiagnosticFormatter.buildHindiFallbackSteps(issue, topIssueMatch.resolvedSettingsPath)
             val allSolutionsEn = issue.solutions.ifEmpty {
                 listOf("Open ${topIssueMatch.resolvedSettingsPath} and verify settings safely.")
@@ -1137,7 +1128,6 @@ Meanwhile, you can run the read-only automatic checks below or tap Retry to reco
                 return if (remaining.isNotEmpty()) {
                     remaining to false
                 } else {
-                    // All software steps exhausted — include honest escalation/Safe Mode guidance
                     listOf(steps[startIdx]) to true
                 }
             }
@@ -1149,37 +1139,34 @@ Meanwhile, you can run the read-only automatic checks below or tap Retry to reco
                             val hiTitle = LocalizedDiagnosticFormatter.buildHindiIssueSummaryTitle(issue)
                             val simpleSteps = allSolutionsHi.take(2)
                             """
-बिल्कुल, कोई चिंता नहीं! मैं **"$hiTitle"** को बिल्कुल सरल शब्दों में समझाता हूँ:
+बिल्कुल, मैं **"$hiTitle"** को आसान शब्दों में समझाता हूँ:
 
-1. आसान शब्द में बात यह है: पहले सुरक्षित जांच से देखते हैं कि समस्या सेटिंग्स से है या बैकग्राउंड ऐप से।
-2. पहला आसान काम: ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
-${if (simpleSteps.size > 1) "3. दूसरा कदम: ${simpleSteps[1]}" else ""}
+1. पहला आसान काम: ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
+${if (simpleSteps.size > 1) "2. दूसरा कदम: ${simpleSteps[1]}" else ""}
 
-*(स्थानीय सहायक मोड — ऊपर क्लाउड एआई के लिए पुनः प्रयास भी कर सकते हैं।)* अगर चाहें तो बताएं कि इनमें से किस चरण पर मदद चाहिए।
+बताएं इनमें से किस चरण पर मदद चाहिए?
                             """.trimIndent()
                         }
                         LanguageDetector.LANG_HINGLISH -> {
                             val simpleSteps = allSolutionsEn.take(2)
                             """
-Koi baat nahi! Main **"${issue.canonicalProblemName}"** ko bilkul simple language mein step-by-step samjhata hoon:
+Bilkul! Main **"${issue.canonicalProblemName}"** ko simple language mein samjhata hoon:
 
-1. Simple matlab yeh hai ki pehle hum bina kisi risk ke check karenge ki setting ya background app ki wajah se toh issue nahi aa raha.
-2. Pehla aasan step: ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
-${if (simpleSteps.size > 1) "3. Doosra step: ${simpleSteps[1]}" else ""}
+1. Pehla aasan step: ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
+${if (simpleSteps.size > 1) "2. Doosra step: ${simpleSteps[1]}" else ""}
 
-*(Cloud AI abhi offline mode mein hai — aap upar Retry kar sakte hain.)* Batayein, kya ab yeh step clear hua?
+Batayein, kya ab yeh step clear hua?
                             """.trimIndent()
                         }
                         else -> {
                             val simpleSteps = allSolutionsEn.take(2)
                             """
-Of course! Let me explain **"${issue.canonicalProblemName}"** in plain, simple steps:
+Of course! Let me explain **"${issue.canonicalProblemName}"** in simple steps:
 
-1. Simply put: we check the safest setting or background cause first without changing any personal data.
-2. Step 1 (Easiest check): ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
-${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
+1. Step 1: ${simpleSteps.firstOrNull() ?: topIssueMatch.resolvedSettingsPath}
+${if (simpleSteps.size > 1) "2. Step 2: ${simpleSteps[1]}" else ""}
 
-*(Cloud AI offline fallback — tap Retry anytime.)* Tell me which part felt unclear and I will walk you through it slowly.
+Tell me which part felt unclear and I will guide you step by step.
                             """.trimIndent()
                         }
                     }
@@ -1193,24 +1180,18 @@ ${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
                                 LocalizedDiagnosticFormatter.localizeAction(it, effectiveLanguage).title
                             }
                             buildString {
-                                appendLine("कोई बात नहीं! इस बार हम **\"$hiTitle\"** के लिए एक नया और आसान तरीका आज़माते हैं। मैं आपको एक-एक कदम समझाऊंगा।")
+                                appendLine("कोई बात नहीं! इस बार हम **\"$hiTitle\"** के लिए अगला आसान तरीका आज़माते हैं:")
                                 appendLine()
-                                appendLine(telemetryLine)
-                                appendLine()
-                                appendLine("**अगला आसान समाधान (पिछले चरण दोहराए बिना):**")
-                                nextSteps.forEachIndexed { idx, step ->
+                                nextSteps.take(3).forEachIndexed { idx, step ->
                                     appendLine("${idx + 1}. $step")
                                 }
                                 if (nextAction != null) {
                                     appendLine()
-                                    appendLine("• आप नीचे दिया नया विकल्प **$nextAction** भी सीधे चला सकते हैं।")
+                                    appendLine("• नीचे दिया नया विकल्प **$nextAction** भी चला सकते हैं।")
                                 }
                                 if (exhausted) {
                                     appendLine()
-                                    appendLine("• *नोट:* पिछले सॉफ्टवेयर कदमों से समाधान नहीं मिला, इसलिए अब फोन को सेफ मोड में जाँचें या अधिकृत सर्विस सेंटर में हार्डवेयर दिखवाना सबसे सुरक्षित रहेगा। *(स्थानीय ज्ञानकोश मोड)*")
-                                } else {
-                                    appendLine()
-                                    append("*(स्थानीय ज्ञानकोश मोड — क्लाउड एआई उपलब्ध नहीं)*")
+                                    append("• *नोट:* पिछले सॉफ्टवेयर कदमों से समाधान नहीं मिला, इसलिए सेफ मोड या अधिकृत सर्विस सेंटर में जांच सुरक्षित रहेगी।")
                                 }
                             }.trim()
                         }
@@ -1220,12 +1201,9 @@ ${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
                                 LocalizedDiagnosticFormatter.localizeAction(it, effectiveLanguage).title
                             }
                             buildString {
-                                appendLine("Koi baat nahi! Is baar hum **\"${issue.canonicalProblemName}\"** ke liye ek aur aasan tareeka try karte hain. Main aapko ek-ek step samjhaunga.")
+                                appendLine("Koi baat nahi! Is baar hum **\"${issue.canonicalProblemName}\"** ke liye agla easy step try karte hain:")
                                 appendLine()
-                                appendLine(telemetryLine)
-                                appendLine()
-                                appendLine("**Agla Easy Solution (Bina failed steps repeat kiye):**")
-                                nextSteps.forEachIndexed { idx, step ->
+                                nextSteps.take(3).forEachIndexed { idx, step ->
                                     appendLine("${idx + 1}. $step")
                                 }
                                 if (nextAction != null) {
@@ -1234,10 +1212,7 @@ ${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
                                 }
                                 if (exhausted) {
                                     appendLine()
-                                    appendLine("• *Honest Update:* Pehle ke software steps se fix nahi hua, toh Safe Mode test ya service center inspection best rahega. *(Cloud AI abhi unavailable hai)*")
-                                } else {
-                                    appendLine()
-                                    append("*(Cloud AI abhi unavailable hai — Next Verified KB Step)*")
+                                    append("• *Honest Note:* Pehle ke software steps se fix nahi hua, toh Safe Mode test ya service center inspection best rahega.")
                                 }
                             }.trim()
                         }
@@ -1245,24 +1220,18 @@ ${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
                             val (nextSteps, exhausted) = selectProgressedSteps(allSolutionsEn)
                             val nextAction = filteredActions.firstOrNull()?.title
                             buildString {
-                                appendLine("No problem at all — since the earlier step didn't fix **\"${issue.canonicalProblemName}\"**, let's try the next easiest method step by step.")
+                                appendLine("No problem — since the earlier step didn't fix **\"${issue.canonicalProblemName}\"**, let's try the next practical step:")
                                 appendLine()
-                                appendLine(telemetryLine)
-                                appendLine()
-                                appendLine("**Practical Safe Solutions (Next Step, No Repeated Failed Steps):**")
-                                nextSteps.forEachIndexed { idx, step ->
+                                nextSteps.take(3).forEachIndexed { idx, step ->
                                     appendLine("${idx + 1}. $step")
                                 }
                                 if (nextAction != null) {
                                     appendLine()
-                                    appendLine("• Try the untried action card below: **$nextAction**.")
+                                    appendLine("• Try the untried action below: **$nextAction**.")
                                 }
                                 if (exhausted) {
                                     appendLine()
-                                    appendLine("• *Honest Note:* Earlier software steps didn't resolve it, so testing in Safe Mode or an authorized service check is recommended. *(Cloud AI unavailable)*")
-                                } else {
-                                    appendLine()
-                                    append("*(Offline KB Mode — Cloud AI unavailable)*")
+                                    append("• *Honest Note:* Earlier software steps didn't resolve it, so Safe Mode testing or an authorized service check is recommended.")
                                 }
                             }.trim()
                         }
@@ -1271,47 +1240,33 @@ ${if (simpleSteps.size > 1) "3. Step 2: ${simpleSteps[1]}" else ""}
                 else -> when (effectiveLanguage) {
                     LanguageDetector.LANG_HINDI -> {
                         val hiTitle = LocalizedDiagnosticFormatter.buildHindiIssueSummaryTitle(issue)
-                        val hiSteps = allSolutionsHi
-                        val firstHiQuestion = LocalizedDiagnosticFormatter.localizeHindiQuestions(issue).firstOrNull()
+                        val hiSteps = allSolutionsHi.take(3)
                         """
-नमस्ते! आपके **${vitals.brand} ${vitals.model}** की सत्यापित टेलीमेट्री जाँच पूरी हो गई है। *(स्थानीय ज्ञानकोश मोड — क्लाउड एआई उपलब्ध नहीं)*
+पुष्टि के बाद मुख्य समाधान (**$hiTitle**):
 
-**संभावित समस्या क्षेत्र:** $hiTitle
-$telemetryLine
-
-**व्यावहारिक समाधान चरण:**
 ${hiSteps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")}
 
-${if (firstHiQuestion != null) "**पुष्टि प्रश्न:** $firstHiQuestion\n\n" else ""}नीचे दिए कार्यों में **स्वचालित इन-ऐप जाँच** और **उपयोगकर्ता अनुमति / सिस्टम सेटिंग्स** स्पष्ट रूप से अलग दिखाए गए हैं। ऊपर क्लाउड एआई के लिए **पुनः प्रयास** भी उपलब्ध है।
+आप नीचे दिए सुरक्षित सुधार विकल्प की पुष्टि करके चला सकते हैं।
                         """.trimIndent()
                     }
                     LanguageDetector.LANG_HINGLISH -> {
-                        val steps = allSolutionsEn
-                        val firstQ = issue.diagnosticQuestions.firstOrNull()
+                        val steps = allSolutionsEn.take(3)
                         """
-Namaste! Aapke **${vitals.brand} ${vitals.model}** ki verified telemetry check ho gayi hai. *(Offline KB Mode — Cloud AI abhi unavailable hai)*
+Confirm hone ke baad yeh raha exact solution (**${issue.canonicalProblemName}**):
 
-**Possible Issue:** ${issue.canonicalProblemName} (${issue.categoryName})
-$telemetryLine
-
-**Step-by-Step Safe Solution:**
 ${steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")}
 
-${if (firstQ != null) "**Ek Chhota Sawal:** $firstQ\n\n" else ""}Neeche diye gaye cards mein **Automatic In-App Actions** aur **Permission / Settings Required** alag-alag dikhaye gaye hain. Aap upar **Retry** bhi kar sakte hain.
+Neeche safe automatic fix ya settings option available hai — approve karke chala sakte hain.
                         """.trimIndent()
                     }
                     else -> {
-                        val firstQuestion = issue.diagnosticQuestions.firstOrNull()
+                        val steps = allSolutionsEn.take(3)
                         """
-Hello! Telemetry triage for your **${vitals.brand} ${vitals.model}** is complete. *(Offline KB Mode — Cloud AI unavailable)*
+Confirmed diagnosis: **${issue.canonicalProblemName}**
 
-**Possible Issue Match:** ${issue.canonicalProblemName} (${issue.categoryName})
-$telemetryLine
+${steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")}
 
-**Practical Safe Solutions:**
-${allSolutionsEn.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")}
-
-${if (firstQuestion != null) "**Confirming Question:** $firstQuestion\n\n" else ""}Below, automatic in-app diagnostics are clearly separated from actions that require your permission or opening System Settings.
+You can approve and run the safe repair card below, or open the guided settings step.
                         """.trimIndent()
                     }
                 }
@@ -1385,6 +1340,12 @@ ${if (firstQuestion != null) "**Confirming Question:** $firstQuestion\n\n" else 
 
         val matches = PlaybookRagRetriever.retrieveRelevantPlaybooks(effectiveQuery, vitals, limit = 1)
         val topPlaybook = matches.first().playbook
+        val evidence = LocalizedDiagnosticFormatter.buildRelevantTelemetryEvidence(
+            vitals = vitals,
+            oemProfile = oemProfile,
+            categoryNumber = null,
+            language = effectiveLanguage
+        )
         val rawPbActions = topPlaybook.automaticActionIds.mapNotNull { SafeRepairRegistry.findAction(it) }.distinctBy { it.id }
         val excludedIds = sessionContext.excludedActionIds
         val actions = if (excludedIds.isNotEmpty()) {
@@ -1402,12 +1363,12 @@ ${if (firstQuestion != null) "**Confirming Question:** $firstQuestion\n\n" else 
         }
         val oemPath = topPlaybook.oemSettingsPathResolver(oemProfile)
         val reply = when (effectiveLanguage) {
-            LanguageDetector.LANG_HINDI -> "⚠️ **सूचना (क्लाउड एआई उपलब्ध नहीं):**\n\n**${topPlaybook.problemTitle}**\n• **सेटिंग्स पथ:** `$oemPath`\n\n" +
-                topPlaybook.stepByStepSolution.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
-            LanguageDetector.LANG_HINGLISH -> "⚠️ **Notice (Cloud AI abhi unavailable hai):**\n\n**${topPlaybook.problemTitle}**\n• **OEM Settings Path:** `$oemPath`\n\n" +
-                topPlaybook.stepByStepSolution.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
-            else -> "⚠️ **Notice (Cloud AI unavailable):**\n\n**${topPlaybook.problemTitle}**\n• **OEM Path:** `$oemPath`\n\n" +
-                topPlaybook.stepByStepSolution.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
+            LanguageDetector.LANG_HINDI -> "**${topPlaybook.problemTitle}**\n• **सेटिंग्स पथ:** `$oemPath`\n\n" +
+                topPlaybook.stepByStepSolution.take(3).mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
+            LanguageDetector.LANG_HINGLISH -> "**${topPlaybook.problemTitle}**\n• **Settings Path:** `$oemPath`\n\n" +
+                topPlaybook.stepByStepSolution.take(3).mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
+            else -> "**${topPlaybook.problemTitle}**\n• **Settings Path:** `$oemPath`\n\n" +
+                topPlaybook.stepByStepSolution.take(3).mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
         }
         val plan = RepairPlan(
             playbookId = topPlaybook.id,
@@ -1444,30 +1405,121 @@ ${if (firstQuestion != null) "**Confirming Question:** $firstQuestion\n\n" else 
         )
     }
 
-    private fun buildConciseVerifiedLine(vitals: DeviceVitals, language: String): String {
-        val ramStr = if (vitals.ramVerified) RealDeviceDiagnostics.formatBytes(vitals.ramFreeBytes) else when (language) {
-            LanguageDetector.LANG_HINDI -> "एकत्र नहीं"
-            LanguageDetector.LANG_HINGLISH -> "Collect nahi hua"
-            else -> "Not collected"
+    private fun buildStage1ClarifyResponse(
+        userProblem: String,
+        topIssueMatch: IssueRagMatch?,
+        clarifyingQuestionsOverride: List<String>,
+        effectiveLanguage: String,
+        status: AiServiceStatus,
+        statusDetail: String,
+        intent: ConversationIntent
+    ): DoctorResponse {
+        val issue = topIssueMatch?.issue
+        val questions: List<String> = when (effectiveLanguage) {
+            LanguageDetector.LANG_HINDI -> {
+                if (issue != null) {
+                    LocalizedDiagnosticFormatter.localizeHindiQuestions(issue).take(3)
+                } else {
+                    listOf(
+                        "यह समस्या कब से आ रही है — क्या किसी अपडेट या नए ऐप के बाद शुरू हुई?",
+                        "क्या यह दिक्कत हमेशा होती है या किसी खास समय (जैसे चार्जिंग, गेमिंग या कॉल पर)?",
+                        "कृपया थोड़ा और बताएं कि स्क्रीन या फोन पर ठीक क्या दिखाई देता है?"
+                    )
+                }
+            }
+            LanguageDetector.LANG_HINGLISH -> {
+                when (issue?.categoryNumber) {
+                    5 -> listOf(
+                        "Kya battery screen off hone par bhi jaldi girti hai, ya sirf kisi specific app ya gaming ke time?",
+                        "Kya aap original charger aur cable use kar rahe hain?",
+                        "Yeh problem kab se aa rahi hai — kisi update ke baad se?"
+                    )
+                    27 -> listOf(
+                        "Phone sabse zyada kab garam hota hai — charging ke time, gaming mein, ya normal use mein?",
+                        "Kya aapne cover hata kar check kiya ki kis hisse mein zyada heat lag rahi hai?"
+                    )
+                    7, 26 -> listOf(
+                        "Kya yeh dikkat sirf ek Wi-Fi par hai ya mobile data / SIM par bhi internet slow hai?",
+                        "Kya usi Wi-Fi par doosre phone mein internet sahi chal raha hai?"
+                    )
+                    2, 4, 11 -> listOf(
+                        "Kya phone poora slow/hang hota hai ya koi ek specific app baar-baar rukta hai?",
+                        "Kya restart karne ke baad thodi der sahi chalta hai?"
+                    )
+                    8 -> listOf(
+                        "Kya screen par koi purana tempered glass laga hai ya charging ke time touch galat kaam karta hai?",
+                        "Screen ka koi ek hissa respond nahi kar raha ya poori display mein dikkat hai?"
+                    )
+                    9 -> listOf(
+                        "Kya yeh awaaz ki dikkat call ke earpiece mein hai, loudspeaker mein, ya Bluetooth par?",
+                        "Kya phone restart ya volume full karne par thoda fark padta hai?"
+                    )
+                    else -> listOf(
+                        "Yeh problem kab se shuru hui — kya kisi naye app ya system update ke baad se?",
+                        "Kya yeh har waqt hota hai ya kisi specific situation (charging, gaming, ya app open karne) mein?",
+                        "Phone mein exact kya behavior dikhta hai, thoda detail batayein?"
+                    )
+                }
+            }
+            else -> {
+                val kbQuestions = clarifyingQuestionsOverride.ifEmpty {
+                    issue?.diagnosticQuestions.orEmpty()
+                }.take(3)
+                kbQuestions.ifEmpty {
+                    listOf(
+                        "When did this start, and did it begin after an update, drop, or new app install?",
+                        "Does it happen all the time or only during a specific activity (such as charging, gaming, or using one app)?",
+                        "Could you confirm the exact behavior you see so I diagnose the right cause first?"
+                    )
+                }
+            }
         }
-        val batStr = if (vitals.batteryVerified) "${vitals.batteryLevel}%" else when (language) {
-            LanguageDetector.LANG_HINDI -> "एकत्र नहीं"
-            LanguageDetector.LANG_HINGLISH -> "Collect nahi hua"
-            else -> "Not collected"
+
+        val replyText = when (effectiveLanguage) {
+            LanguageDetector.LANG_HINDI -> buildString {
+                appendLine("सही समस्या की पुष्टि करने के लिए कृपया इन सवालों के जवाब दें:")
+                appendLine()
+                questions.forEachIndexed { idx, q ->
+                    appendLine("${idx + 1}. $q")
+                }
+                appendLine()
+                append("आपके जवाब के बाद मैं सटीक कारण और सुरक्षित समाधान बताऊंगा।")
+            }.trim()
+
+            LanguageDetector.LANG_HINGLISH -> buildString {
+                appendLine("Asli problem confirm karne ke liye pehle in 2-3 sawalon ka jawab batayein:")
+                appendLine()
+                questions.forEachIndexed { idx, q ->
+                    appendLine("${idx + 1}. $q")
+                }
+                appendLine()
+                append("Aap confirm karenge tab main exact solution aur safe repair option doonga.")
+            }.trim()
+
+            else -> buildString {
+                appendLine("Before jumping to fixes, let me confirm what's happening:")
+                appendLine()
+                questions.forEachIndexed { idx, q ->
+                    appendLine("${idx + 1}. $q")
+                }
+                appendLine()
+                append("Reply with those details and I'll pinpoint the exact cause and safe repair.")
+            }.trim()
         }
-        val tempStr = if (vitals.temperatureVerified) "${vitals.batteryTempC}°C" else when (language) {
-            LanguageDetector.LANG_HINDI -> "एकत्र नहीं"
-            LanguageDetector.LANG_HINGLISH -> "Collect nahi hua"
-            else -> "Not collected"
-        }
-        return when (language) {
-            LanguageDetector.LANG_HINDI ->
-                "• **सत्यापित टेलीमेट्री:** स्वास्थ्य स्कोर ${vitals.healthScore}/100 • खाली रैम: $ramStr • बैटरी: $batStr • तापमान: $tempStr"
-            LanguageDetector.LANG_HINGLISH ->
-                "• **Verified Telemetry:** Health ${vitals.healthScore}/100 • RAM Free: $ramStr • Battery: $batStr • Temp: $tempStr"
-            else ->
-                "• **Verified Telemetry:** Health ${vitals.healthScore}/100 • RAM Free: $ramStr • Battery: $batStr • Temp: $tempStr"
-        }
+
+        return DoctorResponse(
+            replyText = replyText,
+            actions = emptyList(),
+            repairPlan = null,
+            autonomousBundle = null,
+            aiStatus = status,
+            aiStatusDetail = statusDetail,
+            responseLanguage = effectiveLanguage,
+            matchedProblemId = issue?.problemId ?: "CLARIFY-REQUIRED",
+            matchedProblemTitle = issue?.canonicalProblemName,
+            matchedCategory = issue?.categoryName,
+            intentHandled = intent
+        )
     }
 
     private fun jsonArrayToList(array: JSONArray?): List<String> {

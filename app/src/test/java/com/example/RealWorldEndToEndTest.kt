@@ -197,10 +197,12 @@ class RealWorldEndToEndTest {
                 status = AiServiceStatus.UNAVAILABLE_OFFLINE_FALLBACK,
                 context = context
             )
-            assertEquals("CLARIFY-REQUIRED", response.repairPlan?.playbookId)
-            assertNotEquals("AND-02-001", response.repairPlan?.matchedIssueId)
-            assertTrue(response.repairPlan?.diagnosticQuestions?.isNotEmpty() == true)
-            assertTrue(response.actions.none { it.isDestructive })
+            assertEquals("CLARIFY-REQUIRED", response.matchedProblemId)
+            assertNotEquals("AND-02-001", response.matchedProblemId)
+            assertTrue(response.repairPlan == null)
+            assertTrue(response.autonomousBundle == null)
+            assertTrue(response.replyText.contains("?"))
+            assertTrue(response.actions.isEmpty())
         }
     }
 
@@ -321,14 +323,15 @@ class RealWorldEndToEndTest {
         assertTrue(clarifyParsed.actions.isEmpty())
         assertEquals(AiServiceStatus.ONLINE_GEMINI, clarifyParsed.aiStatus)
 
-        // 2. Timeout and Error fallback transparency
+        // 2. Timeout and Error fallback transparency (Stage 2 confirmation after clarify)
         val timeoutResp = aiService.buildStructuredFallbackResponse(
             userProblem = "Phone hang ho raha hai",
             vitals = vitals,
             oemProfile = unknownOem,
             status = AiServiceStatus.TIMEOUT_FALLBACK,
             statusDetail = "Timed out 60s",
-            context = context
+            context = context,
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION
         )
         assertFalse(timeoutResp.aiStatus.isCloudAi)
         assertEquals(AiServiceStatus.TIMEOUT_FALLBACK, timeoutResp.aiStatus)

@@ -36,7 +36,8 @@ object LanguageDetector {
         "atak", "ruk", "rukh", "kaam", "khul", "khulta", "lagta", "dikh", "dikhta",
         "janda", "hunda", "sahi", "theek", "thik", "abhi", "pehle", "baad",
         "bhai", "maine", "mujhe", "samajh", "samjhao", "samjha", "koi", "aasan", "asan",
-        "tareeka", "tarika", "shukriya", "dhanyawad", "dhanyavad", "namaste", "baat", "is", "baar", "ek"
+        "tareeka", "tarika", "shukriya", "dhanyawad", "dhanyavad", "namaste", "baat", "is", "baar", "ek",
+        "kitni", "kitna", "kitne", "bacha", "bache", "bata", "bataye", "batay", "btay"
     )
 
     fun detectResponseLanguage(userProblem: String, uiToggleLanguage: String): String {

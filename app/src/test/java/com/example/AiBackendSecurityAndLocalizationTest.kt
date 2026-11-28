@@ -195,14 +195,31 @@ class AiBackendSecurityAndLocalizationTest {
         val oem = DeviceCompatibilityEngine.resolveProfile(vitals.manufacturer, vitals.brand, vitals.model, vitals.apiLevel, vitals.androidVersion)
         val service = AiDoctorService(aiProxyUrl = "")
 
-        // 1. Pure Devanagari Hindi input
+        // 1. Pure Devanagari Hindi input (Stage 1 clarify + Stage 2 solution)
         val hindiQuery = "मेरा फोन बहुत गर्म हो रहा है और बैटरी जल्दी खत्म होती है"
-        val hindiResp = service.buildStructuredFallbackResponse(
+        val hindiStage1 = service.buildStructuredFallbackResponse(
             userProblem = hindiQuery,
             vitals = vitals,
             oemProfile = oem,
             context = app,
             language = LanguageDetector.LANG_ENGLISH
+        )
+        assertEquals(LanguageDetector.LANG_HINDI, hindiStage1.responseLanguage)
+        assertTrue(Regex("[\\u0900-\\u097F]").containsMatchIn(hindiStage1.replyText))
+        assertTrue(hindiStage1.actions.isEmpty())
+
+        val hindiResp = service.buildStructuredFallbackResponse(
+            userProblem = "गेमिंग और चार्जिंग के समय ज्यादा गर्म होता है",
+            vitals = vitals,
+            oemProfile = oem,
+            context = app,
+            language = LanguageDetector.LANG_HINDI,
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION,
+            sessionContext = com.example.data.ai.TroubleshootingSessionContext(
+                activeProblemId = hindiStage1.matchedProblemId,
+                lastSymptomQuery = hindiQuery,
+                awaitingClarification = true
+            )
         )
         assertEquals(LanguageDetector.LANG_HINDI, hindiResp.responseLanguage)
         assertTrue(Regex("[\\u0900-\\u097F]").containsMatchIn(hindiResp.replyText))
@@ -219,29 +236,63 @@ class AiBackendSecurityAndLocalizationTest {
 
         // 2. Natural Hinglish input
         val hinglishQuery = "Mera phone bahut hang ho raha hai aur apps band ho jati hain"
-        val hinglishResp = service.buildStructuredFallbackResponse(
+        val hinglishStage1 = service.buildStructuredFallbackResponse(
             userProblem = hinglishQuery,
             vitals = vitals,
             oemProfile = oem,
             context = app,
             language = LanguageDetector.LANG_ENGLISH
         )
+        assertEquals(LanguageDetector.LANG_HINGLISH, hinglishStage1.responseLanguage)
+        assertFalse(Regex("[\\u0900-\\u097F]").containsMatchIn(hinglishStage1.replyText))
+        assertTrue(hinglishStage1.replyText.contains("?"))
+
+        val hinglishResp = service.buildStructuredFallbackResponse(
+            userProblem = "Haan har app open karte time hang hota hai",
+            vitals = vitals,
+            oemProfile = oem,
+            context = app,
+            language = LanguageDetector.LANG_ENGLISH,
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION,
+            sessionContext = com.example.data.ai.TroubleshootingSessionContext(
+                activeProblemId = hinglishStage1.matchedProblemId,
+                lastSymptomQuery = hinglishQuery,
+                awaitingClarification = true
+            )
+        )
         assertEquals(LanguageDetector.LANG_HINGLISH, hinglishResp.responseLanguage)
-        assertTrue(hinglishResp.replyText.contains("Cloud AI"))
+        assertTrue(hinglishResp.replyText.contains("solution", ignoreCase = true))
         assertFalse(Regex("[\\u0900-\\u097F]").containsMatchIn(hinglishResp.replyText))
 
         // 3. English input
         val englishQuery = "Wi-Fi keeps disconnecting randomly on Android"
-        val englishResp = service.buildStructuredFallbackResponse(
+        val englishStage1 = service.buildStructuredFallbackResponse(
             userProblem = englishQuery,
             vitals = vitals,
             oemProfile = oem,
             context = app,
             language = LanguageDetector.LANG_ENGLISH
         )
+        assertEquals(LanguageDetector.LANG_ENGLISH, englishStage1.responseLanguage)
+        assertFalse(Regex("[\\u0900-\\u097F]").containsMatchIn(englishStage1.replyText))
+        assertTrue(englishStage1.replyText.contains("?"))
+
+        val englishResp = service.buildStructuredFallbackResponse(
+            userProblem = "Yes it drops on home Wi-Fi every few minutes",
+            vitals = vitals,
+            oemProfile = oem,
+            context = app,
+            language = LanguageDetector.LANG_ENGLISH,
+            intentOverride = com.example.data.ai.ConversationIntent.PROBLEM_CONFIRMATION,
+            sessionContext = com.example.data.ai.TroubleshootingSessionContext(
+                activeProblemId = englishStage1.matchedProblemId,
+                lastSymptomQuery = englishQuery,
+                awaitingClarification = true
+            )
+        )
         assertEquals(LanguageDetector.LANG_ENGLISH, englishResp.responseLanguage)
         assertFalse(Regex("[\\u0900-\\u097F]").containsMatchIn(englishResp.replyText))
-        assertTrue(englishResp.replyText.contains("Practical Safe Solutions") || englishResp.replyText.contains("Notice"))
+        assertTrue(englishResp.replyText.contains("Confirmed diagnosis", ignoreCase = true))
     }
 
     @Test
